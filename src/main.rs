@@ -5,6 +5,7 @@
 mod app;
 mod boxes;
 mod commands;
+mod crash;
 mod fonts;
 mod keys;
 mod layout;
@@ -21,6 +22,7 @@ mod window_bar;
 use pane::Pane;
 
 fn main() -> eframe::Result {
+    crash::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match args.first().map(String::as_str) {
         Some("-e") => Some(args[1..].to_vec()),

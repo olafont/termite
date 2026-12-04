@@ -15,3 +15,7 @@ serde_json = "1.0.154"
 
 [dev-dependencies]
 vt100 = "0.18"
+
+[profile.release]
+# Line numbers in crash logs (src/crash.rs); no effect on speed.
+debug = "line-tables-only"

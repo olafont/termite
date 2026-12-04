@@ -768,7 +768,7 @@ impl App {
 
     /// TERMITE_SCRIPT: `t` new tab, `r` / `b` split right / below, `w` close the focused pane,
     /// `e` edit the tab's name, `1`–`9` select a tab, `L` / `D` / `C` a theme, `m` open the theme
-    /// menu, `f` open the find bar (searching `TERMITE_FIND`). Run once, a second after launch (once the shells are up).
+    /// menu, `f` open the find bar (searching `TERMITE_FIND`), `P` crash (to test the crash log). Run once, a second after launch (once the shells are up).
     fn run_script(&mut self, ctx: &egui::Context) {
         if self.script.is_none() {
             return;
@@ -792,6 +792,7 @@ impl App {
                 'D' => self.choose_theme(Choice::Dark),
                 'C' => self.choose_theme(Choice::Custom),
                 'm' => self.open_theme_menu = true,
+                'P' => panic!("TERMITE_SCRIPT asked for a crash, to test the crash log"),
                 'f' => {
                     // TERMITE_FIND=query: what to search for.
                     let query = std::env::var("TERMITE_FIND").unwrap_or_default();
