@@ -49,6 +49,9 @@ impl DoubleTap {
                         }
                     }
                 }
+                // egui also reports the modifier keys themselves (⌘ is `SuperLeft`) as key
+                // events; those are tracked by `ModifiersChanged` above.
+                Event::Key { key, .. } if is_modifier(*key) => {}
                 Event::Key { .. } | Event::Text(_) | Event::PointerButton { .. } | Event::Paste(_) | Event::Copy | Event::Cut => {
                     self.clean = false;
                     self.last_tap = None;
@@ -58,6 +61,13 @@ impl DoubleTap {
         }
         fired
     }
+}
+
+fn is_modifier(key: Key) -> bool {
+    matches!(
+        key,
+        Key::SuperLeft | Key::SuperRight | Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight
+    )
 }
 
 pub enum Outcome {
@@ -193,6 +203,24 @@ mod tests {
         assert!(tap.update(&[cmd(false)], 0.3));
         // A third tap starts over rather than firing again.
         assert!(!tap.update(&[cmd(true), cmd(false)], 0.4));
+    }
+
+    /// What egui really sends for one ⌘ press: the modifier change and a key event for ⌘ itself.
+    fn cmd_key(down: bool) -> [Event; 2] {
+        let modifiers = if down { Modifiers::MAC_CMD | Modifiers::COMMAND } else { Modifiers::NONE };
+        [
+            cmd(down),
+            Event::Key { key: Key::SuperLeft, physical_key: Some(Key::SuperLeft), pressed: down, repeat: false, modifiers },
+        ]
+    }
+
+    #[test]
+    fn fires_with_the_key_events_egui_sends_for_cmd() {
+        let mut tap = DoubleTap::default();
+        assert!(!tap.update(&cmd_key(true), 0.0));
+        assert!(!tap.update(&cmd_key(false), 0.08));
+        assert!(!tap.update(&cmd_key(true), 0.18));
+        assert!(tap.update(&cmd_key(false), 0.26));
     }
 
     #[test]

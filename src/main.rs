@@ -141,6 +141,12 @@ impl App {
     /// Opens the command list on a double ⌘ press, and while it is open, gives it the keyboard.
     fn command_list_input(&mut self, ctx: &egui::Context) {
         let (events, time) = ctx.input(|input| (input.events.clone(), input.time));
+        // TERMITE_TRACE_KEYS=1 prints the keyboard events, to debug shortcuts.
+        if std::env::var_os("TERMITE_TRACE_KEYS").is_some() {
+            for event in events.iter().filter(|e| matches!(e, egui::Event::Key { .. } | egui::Event::ModifiersChanged(_))) {
+                eprintln!("{time:.3} {event:?}");
+            }
+        }
         if self.double_tap.update(&events, time) {
             self.palette = if self.palette.is_some() { None } else { Some(Palette::default()) };
         }
