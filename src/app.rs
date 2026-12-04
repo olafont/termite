@@ -307,8 +307,23 @@ impl App {
     }
 
     fn save(&mut self) {
-        if self.persist && !self.tabs.is_empty() {
-            session::save(&self.snapshot());
+        self.save_with(None);
+    }
+
+    /// Saves the session, with `closing` (a tab just taken out, its panes still alive) at the
+    /// end: so the last tab is in the session set aside when it closes.
+    fn save_with(&mut self, closing: Option<Tab>) {
+        if self.persist && (!self.tabs.is_empty() || closing.is_some()) {
+            let mut snapshot = self.snapshot();
+            if let Some(tab) = &closing {
+                snapshot.tabs.push(SavedTab {
+                    name: tab.name.clone(),
+                    layout: self.saved_node(&tab.tree),
+                    focused: tab.tree.panes().iter().position(|id| *id == tab.focused).unwrap_or(0),
+                });
+                snapshot.active = snapshot.tabs.len() - 1;
+            }
+            session::save(&snapshot);
         }
         self.dirty = false;
         self.saved_at = Instant::now();
@@ -349,6 +364,7 @@ impl App {
             }
             Err(error) => {
                 eprintln!("termite: couldn't start a shell: {error}");
+                crate::crash::note(&format!("couldn't start a shell: {error}"));
                 None
             }
         }
@@ -391,6 +407,9 @@ impl App {
         };
         let running: Vec<String> = panes.iter().filter_map(|id| self.panes.get(id)?.running_program()).collect();
         if running.is_empty() {
+            if closing == Closing::Window || (self.tabs.len() == 1 && panes.len() == self.panes.len()) {
+                crate::crash::note(&format!("closing {closing:?} (nothing running there)"));
+            }
             self.close(closing);
             return;
         }
@@ -444,16 +463,22 @@ impl App {
                     return;
                 }
                 let tab = self.tabs.remove(index);
-                for id in tab.tree.panes() {
-                    self.panes.remove(&id);
-                }
                 if self.tabs.is_empty() {
-                    // Closed down to nothing: the next launch starts afresh.
+                    // Closed down to nothing: the next launch starts afresh, but the session is
+                    // kept aside in case this wasn't meant.
                     if self.persist {
-                        session::forget();
+                        self.save_with(Some(tab));
+                        let kept = session::set_aside();
+                        crate::crash::note(&format!(
+                            "the last tab closed, so Termite quits; its session is kept as {}",
+                            kept.map_or("(nothing)".to_owned(), |path| path.display().to_string())
+                        ));
                     }
                     self.closing_window = true;
                     return;
+                }
+                for id in tab.tree.panes() {
+                    self.panes.remove(&id);
                 }
                 if self.active > index || self.active >= self.tabs.len() {
                     self.active = self.active.saturating_sub(1);
@@ -474,6 +499,8 @@ impl App {
     fn close_exited_panes(&mut self) {
         let exited: Vec<PaneId> = self.panes.iter().filter(|(_, pane)| pane.exited).map(|(id, _)| *id).collect();
         for id in exited {
+            let tab = self.tabs.iter().position(|tab| tab.tree.panes().contains(&id)).map_or(0, |index| index + 1);
+            crate::crash::note(&format!("a shell ended (tab {tab}), so its pane closes"));
             self.close(Closing::Pane(id));
         }
     }
@@ -849,6 +876,7 @@ impl eframe::App for App {
 
         // The window's close button: ask first if programs still run.
         if ctx.input(|input| input.viewport().close_requested()) && !self.closing_window {
+            crate::crash::note("the window's close button, or ⌘Q");
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.request_close(Closing::Window);
         }
@@ -964,6 +992,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.save();
+        crate::crash::note(&format!("quit, with {} tab(s) saved", self.tabs.len()));
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

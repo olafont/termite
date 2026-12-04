@@ -1,6 +1,10 @@
-//! The crash log: when Termite panics, what went wrong and where is written to
-//! `~/Library/Logs/Termite/crash-<date>.log`, as well as to stderr as usual.
-//! A panic on another thread (a pane's reader) is logged too, even if Termite goes on.
+//! What Termite leaves behind to explain how it ended.
+//!
+//! - The crash log: when Termite panics, what went wrong and where is written to
+//!   `~/Library/Logs/Termite/crash-<date>.log`, as well as to stderr as usual. A panic on
+//!   another thread (a pane's reader) is logged too, even if Termite goes on.
+//! - The activity log, `termite.log` in the same folder: one line per launch, restore, close
+//!   and quit, with the reason, and a line when a signal ends Termite.
 
 use std::backtrace::Backtrace;
 use std::fmt::Write as _;
@@ -27,6 +31,7 @@ pub fn install() {
         let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
         let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
         let report = report(&message, &location, &thread, &Backtrace::force_capture().to_string());
+        note(&format!("crashed: {message} (at {location}, thread {thread})"));
         if let Some(folder) = folder() {
             match write(&folder, &report) {
                 Ok(path) => eprintln!("termite: crash log written to {}", path.display()),
@@ -35,6 +40,69 @@ pub fn install() {
         }
         default(info);
     }));
+}
+
+/// The activity log, and the one before it once it grows past `LOG_LIMIT`.
+const LOG: &str = "termite.log";
+const OLD_LOG: &str = "termite.old.log";
+const LOG_LIMIT: u64 = 512 * 1024;
+
+/// Adds a line to the activity log.
+pub fn note(message: &str) {
+    let Some(folder) = folder() else { return };
+    let path = folder.join(LOG);
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&folder)?;
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+            std::fs::rename(&path, folder.join(OLD_LOG))?;
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        use std::io::Write as _;
+        writeln!(file, "{} [{}] {message}", now("%Y-%m-%d %H:%M:%S"), std::process::id())
+    };
+    if let Err(error) = write() {
+        eprintln!("termite: couldn't write to {}: {error}", path.display());
+    }
+}
+
+/// The activity log, open for the signal handler (which may not allocate or lock).
+static LOG_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Logs the signals that end Termite (SIGTERM from `kill` or a logout, SIGHUP, SIGINT,
+/// SIGQUIT), then lets each do what it normally does. SIGKILL can't be caught.
+pub fn log_signals() {
+    let Some(path) = folder().map(|folder| folder.join(LOG)) else { return };
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return };
+    // SAFETY: open, signal: plain system calls; the handler only uses async-signal-safe ones.
+    unsafe {
+        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC, 0o644);
+        if fd < 0 {
+            return;
+        }
+        LOG_FD.store(fd, std::sync::atomic::Ordering::Relaxed);
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+            libc::signal(signal, on_signal as *const () as libc::sighandler_t);
+        }
+    }
+}
+
+extern "C" fn on_signal(signal: libc::c_int) {
+    let message: &[u8] = match signal {
+        libc::SIGTERM => b"Termite received SIGTERM and stops (session as last saved)\n",
+        libc::SIGHUP => b"Termite received SIGHUP and stops (session as last saved)\n",
+        libc::SIGINT => b"Termite received SIGINT and stops (session as last saved)\n",
+        _ => b"Termite received SIGQUIT and stops (session as last saved)\n",
+    };
+    // SAFETY: write, signal and raise are async-signal-safe.
+    unsafe {
+        let fd = LOG_FD.load(std::sync::atomic::Ordering::Relaxed);
+        if fd >= 0 {
+            libc::write(fd, message.as_ptr().cast(), message.len());
+        }
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
 }
 
 /// The text of a crash log.

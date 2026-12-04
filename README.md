@@ -121,10 +121,20 @@ the file has a mistake, the theme menu says what it is.
 
 The session is kept in `~/Library/Application Support/Termite/session.json`. It is saved when
 tabs, panes, splits or names change, every 30 seconds while you use Termite, and when you close
-the window. Closing the last tab forgets it, so the next launch starts with a single pane.
+the window. Closing the last tab quits Termite, and the next launch starts with a single pane; the
+session isn't lost, though: it is kept as `session-previous.json`, and renaming it back to
+`session.json` brings it back. A session that can't be read is kept as
+`session-unreadable.json`.
 
 Programs that were running and what was on screen are not restored: each pane gets a new shell
 in its folder.
+
+## When something goes wrong
+
+`~/Library/Logs/Termite/termite.log` has a line for each launch, restore, close and quit, with
+the reason (the last tab closed, a shell ended, the close button, a signal…). If Termite
+crashes, it writes `crash-<date>.log` in the same folder: what went wrong, where in the code,
+and the backtrace. Please attach both to a bug report.
 
 ## Not there yet
 
@@ -150,6 +160,7 @@ Environment variables for testing and screenshots:
 | `TERMITE_STATS=1` | Starts with the frame-time overlay, and prints it to stderr |
 | `TERMITE_WINDOW=900x560` | Starting window size, in points |
 | `TERMITE_SESSION=path` | Uses another session file |
+| `TERMITE_LOGS=folder` | Writes the activity and crash logs there |
 | `TERMITE_SETTINGS=path` | Uses another settings file (the Custom theme file goes next to it) |
 | `TERMITE_SCRIPT=trb` | Runs actions a second after launch: `t` new tab, `r` / `b` split right / below, `w` close the pane, `e` rename the tab, `1`–`9` go to a tab, `L` / `D` / `C` pick a theme, `m` open the theme menu, `f` open the find bar |
 | `TERMITE_FIND=query` | What `f` in `TERMITE_SCRIPT` searches for |

@@ -23,6 +23,7 @@ use pane::Pane;
 
 fn main() -> eframe::Result {
     crash::install();
+    crash::log_signals();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match args.first().map(String::as_str) {
         Some("-e") => Some(args[1..].to_vec()),
@@ -35,7 +36,17 @@ fn main() -> eframe::Result {
         .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])))
         .unwrap_or([900.0, 560.0]);
     // The last session comes back, unless a command was given.
-    let saved = if command.is_none() { session::load() } else { None };
+    let shown = |path: Option<std::path::PathBuf>| path.map_or("(nothing)".to_owned(), |path| path.display().to_string());
+    let saved = if command.is_none() {
+        session::load().unwrap_or_else(|error| {
+            // Unreadable: set it aside rather than overwrite it.
+            let kept = session::set_aside_as("session-unreadable.json");
+            crash::note(&format!("couldn't read the saved session ({error}); kept as {}", shown(kept)));
+            None
+        })
+    } else {
+        None
+    };
     let window = saved.as_ref().and_then(|s| s.window.as_ref());
     let size = if std::env::var_os("TERMITE_WINDOW").is_none()
         && let Some(window) = window
@@ -62,8 +73,16 @@ fn main() -> eframe::Result {
             // Tooltips are the only egui widgets left: dark pills with light text.
             ctx.set_visuals(egui::Visuals::dark());
             let (choice, theme) = app::starting_theme(ctx);
-            if let Some(app) = saved.as_ref().and_then(|saved| app::App::restore(ctx, saved, theme.clone())) {
-                return Ok(Box::new(app.with_theme_choice(choice)));
+            if let Some(saved) = &saved {
+                if let Some(app) = app::App::restore(ctx, saved, theme.clone()) {
+                    crash::note(&format!("launched, restored {} tab(s)", saved.tabs.len()));
+                    return Ok(Box::new(app.with_theme_choice(choice)));
+                }
+                // Starting afresh would overwrite it at the first save: set it aside first.
+                let kept = session::set_aside();
+                crash::note(&format!("couldn't restore the saved session; started afresh, the session is kept as {}", shown(kept)));
+            } else if command.is_none() {
+                crash::note("launched with one new pane");
             }
             let persist = command.is_none();
             // A new shell starts in ~; a command given with -e runs where Termite was started.

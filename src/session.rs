@@ -84,10 +84,16 @@ pub fn save_settings(settings: &Settings) {
     }
 }
 
-pub fn load() -> Option<Session> {
-    let text = std::fs::read_to_string(path()?).ok()?;
-    let session: Session = serde_json::from_str(&text).ok()?;
-    (!session.tabs.is_empty()).then_some(session)
+/// The saved session: None if there is none, an error if it can't be read.
+pub fn load() -> Result<Option<Session>, String> {
+    let Some(path) = path() else { return Ok(None) };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let session: Session = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok((!session.tabs.is_empty()).then_some(session))
 }
 
 /// Writes the session, through a temporary file so that a crash never leaves half a file.
@@ -106,11 +112,18 @@ pub fn save(session: &Session) {
     }
 }
 
-/// Forgets the session: the next launch starts with one pane.
-pub fn forget() {
-    if let Some(path) = path() {
-        let _ = std::fs::remove_file(path);
-    }
+/// Sets the session aside as `session-previous.json`: the next launch starts with one pane,
+/// and the old session can still be brought back by renaming the file.
+pub fn set_aside() -> Option<PathBuf> {
+    set_aside_as("session-previous.json")
+}
+
+/// Moves the session file to `name` in the same folder.
+pub fn set_aside_as(name: &str) -> Option<PathBuf> {
+    let path = path()?;
+    let previous = path.with_file_name(name);
+    std::fs::rename(&path, &previous).ok()?;
+    Some(previous)
 }
 
 #[cfg(test)]
