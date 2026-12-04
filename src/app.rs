@@ -1,0 +1,756 @@
+//! The window: tabs, each holding panes split the way the user chose, the window bar, the
+//! command list, and the question asked before closing something that still runs a program.
+
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use egui::{Key, KeyboardShortcut, Modifiers, Rect, Sense};
+
+use crate::layout::{Direction, Node, PaneId};
+use crate::palette::{self, DoubleTap, Outcome, Palette};
+use crate::pane::Pane;
+use crate::theme::{Theme, dim};
+use crate::session::{self, SavedNode, SavedTab, SavedWindow, Session};
+use crate::{commands, title_bar, window_bar};
+
+pub const DEFAULT_FONT_SIZE: f32 = 13.0;
+const ZOOM_IN: [KeyboardShortcut; 2] =
+    [KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals), KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus)];
+const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
+const ZOOM_RESET: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
+const TOGGLE_STATS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), Key::P);
+const SPLIT_RIGHT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+const SPLIT_BELOW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::D);
+const CLOSE_PANE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+const NEW_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+const NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::CloseBracket);
+const PREVIOUS_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::OpenBracket);
+const TAB_KEYS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+const FOCUS_KEYS: [Key; 4] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown];
+
+/// A tab: panes sharing the window's space.
+struct Tab {
+    /// The name the user gave it (double-click the tab); "untitled" until then.
+    name: Option<String>,
+    tree: Node,
+    focused: PaneId,
+    /// Where each pane was drawn last time, to move the focus with ⌘⌥ arrows.
+    rects: Vec<(PaneId, Rect)>,
+}
+
+/// What a confirmed question closes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Closing {
+    Pane(PaneId),
+    Tab(usize),
+    Window,
+}
+
+struct Question {
+    closing: Closing,
+    question: String,
+    detail: String,
+}
+
+pub struct App {
+    panes: HashMap<PaneId, Pane>,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: PaneId,
+    theme: Theme,
+    font_size: f32,
+    /// The command list, when open (double-press ⌘).
+    palette: Option<Palette>,
+    double_tap: DoubleTap,
+    /// Asked before closing a pane, tab or window that still runs a program.
+    question: Option<Question>,
+    /// The window may close: the user said so, or nothing was running.
+    closing_window: bool,
+    /// The frame-time overlay, when shown (⌘⌥P).
+    stats: Option<FrameStats>,
+    /// TERMITE_SCRIPT: actions run once, a second after launch, for screenshots.
+    script: Option<String>,
+    /// The tab whose name is being edited.
+    renaming: Option<window_bar::Rename>,
+    /// Whether the session is saved for the next launch (not with `termite -e command`).
+    persist: bool,
+    /// Something to save changed (tabs, panes, splits, names).
+    dirty: bool,
+    saved_at: Instant,
+    /// The window's place, kept up to date to save it.
+    window: Option<SavedWindow>,
+}
+
+/// The name of a tab the user hasn't named.
+const UNTITLED: &str = "untitled";
+
+/// How often the session is saved while Termite is in use, for the shells' folders.
+const SAVE_EVERY: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct FrameStats {
+    /// How long our own code took on recent frames, and when each frame started.
+    frames: VecDeque<(Instant, Duration)>,
+    /// When the stats were last printed to stderr (with `TERMITE_STATS` set).
+    printed: Option<Instant>,
+}
+
+impl App {
+    /// A window with one pane running `first`. `persist`: whether to save the session.
+    pub fn new(first: Pane, theme: Theme, persist: bool) -> Self {
+        let mut app = Self::empty(theme, persist);
+        app.panes.insert(1, first);
+        app.tabs.push(Tab { name: None, tree: Node::Pane(1), focused: 1, rects: Vec::new() });
+        app.next_id = 2;
+        app
+    }
+
+    /// The window as it was saved: its tabs, their splits and names, and a new shell in each
+    /// pane's folder. None if a shell couldn't start.
+    pub fn restore(ctx: &egui::Context, saved: &Session, theme: Theme) -> Option<Self> {
+        let mut app = Self::empty(theme, true);
+        for tab in &saved.tabs {
+            let mut ids = Vec::new();
+            let tree = app.build(ctx, &tab.layout, &mut ids)?;
+            let focused = ids.get(tab.focused).or(ids.first()).copied()?;
+            app.tabs.push(Tab { name: tab.name.clone(), tree, focused, rects: Vec::new() });
+        }
+        if app.tabs.is_empty() {
+            return None;
+        }
+        app.active = saved.active.min(app.tabs.len() - 1);
+        Some(app)
+    }
+
+    fn build(&mut self, ctx: &egui::Context, saved: &SavedNode, ids: &mut Vec<PaneId>) -> Option<Node> {
+        Some(match saved {
+            SavedNode::Pane { cwd } => {
+                let id = self.spawn_in(ctx, cwd.clone().filter(|cwd| cwd.is_dir()))?;
+                ids.push(id);
+                Node::Pane(id)
+            }
+            SavedNode::Split { direction, ratio, first, second } => Node::Split {
+                direction: *direction,
+                ratio: ratio.clamp(0.1, 0.9),
+                first: Box::new(self.build(ctx, first, ids)?),
+                second: Box::new(self.build(ctx, second, ids)?),
+            },
+        })
+    }
+
+    fn empty(theme: Theme, persist: bool) -> Self {
+        Self {
+            panes: HashMap::new(),
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+            theme,
+            font_size: DEFAULT_FONT_SIZE,
+            palette: std::env::var("TERMITE_LIST").ok().map(|query| Palette::with_query(&query)),
+            double_tap: DoubleTap::default(),
+            question: None,
+            closing_window: false,
+            stats: std::env::var_os("TERMITE_STATS").map(|_| FrameStats::default()),
+            script: std::env::var("TERMITE_SCRIPT").ok(),
+            renaming: None,
+            persist,
+            dirty: false,
+            saved_at: Instant::now(),
+            window: None,
+        }
+    }
+
+    // MARK: - Saving the session
+
+    fn snapshot(&self) -> Session {
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|tab| SavedTab {
+                name: tab.name.clone(),
+                layout: self.saved_node(&tab.tree),
+                focused: tab.tree.panes().iter().position(|id| *id == tab.focused).unwrap_or(0),
+            })
+            .collect();
+        let window = self.window.as_ref().map(|w| SavedWindow { position: w.position, size: w.size });
+        Session { tabs, active: self.active, window }
+    }
+
+    fn saved_node(&self, node: &Node) -> SavedNode {
+        match node {
+            Node::Pane(id) => SavedNode::Pane { cwd: self.panes.get(id).and_then(Pane::cwd) },
+            Node::Split { direction, ratio, first, second } => SavedNode::Split {
+                direction: *direction,
+                ratio: *ratio,
+                first: Box::new(self.saved_node(first)),
+                second: Box::new(self.saved_node(second)),
+            },
+        }
+    }
+
+    fn save(&mut self) {
+        if self.persist && !self.tabs.is_empty() {
+            session::save(&self.snapshot());
+        }
+        self.dirty = false;
+        self.saved_at = Instant::now();
+    }
+
+    fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    fn focused(&self) -> PaneId {
+        self.tab().focused
+    }
+
+    fn focused_pane(&self) -> Option<&Pane> {
+        self.panes.get(&self.focused())
+    }
+
+    fn focused_rect(&self) -> Option<Rect> {
+        let tab = self.tab();
+        tab.rects.iter().find(|(id, _)| *id == tab.focused).map(|(_, rect)| *rect)
+    }
+
+    // MARK: - Opening and closing
+
+    /// A new shell in the focused pane's folder.
+    fn spawn(&mut self, ctx: &egui::Context) -> Option<PaneId> {
+        let cwd = self.focused_pane().and_then(Pane::cwd);
+        self.spawn_in(ctx, cwd)
+    }
+
+    fn spawn_in(&mut self, ctx: &egui::Context, cwd: Option<std::path::PathBuf>) -> Option<PaneId> {
+        self.dirty = true;
+        match Pane::spawn(ctx, None, cwd, self.theme.clone(), self.font_size) {
+            Ok(pane) => {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.panes.insert(id, pane);
+                Some(id)
+            }
+            Err(error) => {
+                eprintln!("termite: couldn't start a shell: {error}");
+                None
+            }
+        }
+    }
+
+    /// Opens a new pane beside the focused one, in the folder its shell is in.
+    fn new_pane(&mut self, ctx: &egui::Context, direction: Direction) {
+        let Some(id) = self.spawn(ctx) else { return };
+        let tab = &mut self.tabs[self.active];
+        tab.tree.split(tab.focused, id, direction);
+        tab.focused = id;
+        self.palette = None;
+    }
+
+    /// Opens a new tab after the current one, in the folder the focused shell is in.
+    fn new_tab(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.spawn(ctx) else { return };
+        self.tabs.insert(self.active + 1, Tab { name: None, tree: Node::Pane(id), focused: id, rects: Vec::new() });
+        self.select_tab(self.active + 1);
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        if index < self.tabs.len() {
+            self.active = index;
+            self.palette = None;
+            self.dirty = true;
+            let focused = self.focused();
+            if let Some(pane) = self.panes.get_mut(&focused) {
+                pane.title_changed = true; // the window's title follows
+            }
+        }
+    }
+
+    /// Closes `closing`, or asks first if a program still runs there.
+    fn request_close(&mut self, closing: Closing) {
+        let panes: Vec<PaneId> = match closing {
+            Closing::Pane(id) => vec![id],
+            Closing::Tab(index) => self.tabs.get(index).map(|tab| tab.tree.panes()).unwrap_or_default(),
+            Closing::Window => self.panes.keys().copied().collect(),
+        };
+        let running: Vec<String> = panes.iter().filter_map(|id| self.panes.get(id)?.running_program()).collect();
+        if running.is_empty() {
+            self.close(closing);
+            return;
+        }
+        let what = match closing {
+            Closing::Pane(_) => "this pane",
+            Closing::Tab(_) => "this tab",
+            Closing::Window => "this window",
+        };
+        let detail = match running.as_slice() {
+            [one] => format!("{one} is still running."),
+            [first, rest @ ..] => format!("{first} and {} more are still running.", rest.len()),
+            [] => unreachable!(),
+        };
+        self.palette = None;
+        self.question = Some(Question { closing, question: format!("Close {what}?"), detail });
+    }
+
+    fn close(&mut self, closing: Closing) {
+        self.renaming = None;
+        self.dirty = true;
+        match closing {
+            Closing::Pane(id) => {
+                let Some(index) = self.tabs.iter().position(|tab| tab.tree.panes().contains(&id)) else { return };
+                let tab = &mut self.tabs[index];
+                if !tab.tree.remove(id) {
+                    self.close(Closing::Tab(index)); // its last pane
+                    return;
+                }
+                self.panes.remove(&id);
+                if tab.focused == id {
+                    // The focus goes to the pane that takes the closed one's place.
+                    let center = tab.rects.iter().find(|(pane, _)| *pane == id).map(|(_, rect)| rect.center());
+                    let remaining = tab.tree.panes();
+                    tab.focused = center
+                        .and_then(|c| {
+                            tab.rects
+                                .iter()
+                                .filter(|(pane, _)| remaining.contains(pane))
+                                .min_by(|a, b| a.1.distance_to_pos(c).total_cmp(&b.1.distance_to_pos(c)))
+                                .map(|(pane, _)| *pane)
+                        })
+                        .unwrap_or(remaining[0]);
+                    let focused = tab.focused;
+                    if let Some(pane) = self.panes.get_mut(&focused) {
+                        pane.title_changed = true;
+                    }
+                }
+            }
+            Closing::Tab(index) => {
+                if index >= self.tabs.len() {
+                    return;
+                }
+                let tab = self.tabs.remove(index);
+                for id in tab.tree.panes() {
+                    self.panes.remove(&id);
+                }
+                if self.tabs.is_empty() {
+                    // Closed down to nothing: the next launch starts afresh.
+                    if self.persist {
+                        session::forget();
+                    }
+                    self.closing_window = true;
+                    return;
+                }
+                if self.active > index || self.active >= self.tabs.len() {
+                    self.active = self.active.saturating_sub(1);
+                }
+                self.select_tab(self.active);
+            }
+            Closing::Window => {
+                // Closing the window keeps the session for the next launch.
+                self.save();
+                self.tabs.clear();
+                self.panes.clear();
+                self.closing_window = true;
+            }
+        }
+    }
+
+    /// Panes whose shell ended close by themselves, without asking.
+    fn close_exited_panes(&mut self) {
+        let exited: Vec<PaneId> = self.panes.iter().filter(|(_, pane)| pane.exited).map(|(id, _)| *id).collect();
+        for id in exited {
+            self.close(Closing::Pane(id));
+        }
+    }
+
+    /// Moves the focus to the nearest pane in the direction of `key`.
+    fn move_focus(&mut self, key: Key) {
+        let Some(from) = self.focused_rect() else { return };
+        let tab = &mut self.tabs[self.active];
+        let ahead = |rect: &Rect| match key {
+            Key::ArrowLeft => rect.right() <= from.left() + 1.0,
+            Key::ArrowRight => rect.left() >= from.right() - 1.0,
+            Key::ArrowUp => rect.bottom() <= from.top() + 1.0,
+            _ => rect.top() >= from.bottom() - 1.0,
+        };
+        let target = tab
+            .rects
+            .iter()
+            .filter(|(id, rect)| *id != tab.focused && ahead(rect))
+            .min_by(|a, b| a.1.distance_to_pos(from.center()).total_cmp(&b.1.distance_to_pos(from.center())))
+            .map(|(id, _)| *id);
+        if let Some(id) = target {
+            tab.focused = id;
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.title_changed = true;
+            }
+        }
+    }
+
+    // MARK: - Drawing
+
+    /// The active tab's panes, the lines between them (dragged to resize), and the dimming of
+    /// the panes that don't have the focus.
+    fn show_panes(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let tab = &mut self.tabs[self.active];
+        let mut rects = Vec::new();
+        let mut dividers = Vec::new();
+        tab.tree.layout(area, &mut rects, &mut dividers, &mut Vec::new());
+
+        let several = rects.len() > 1;
+        let keyboard = self.palette.is_none() && self.question.is_none() && self.renaming.is_none();
+        for &(id, rect) in &rects {
+            let focused = id == tab.focused;
+            let Some(pane) = self.panes.get_mut(&id) else { continue };
+            if pane.show(ui, rect, ui.make_persistent_id(("pane", id)), focused && keyboard) {
+                tab.focused = id;
+                pane.title_changed = true;
+            }
+            if several && !focused {
+                ui.painter().rect_filled(rect, 0.0, self.theme.background.gamma_multiply(0.35));
+            }
+        }
+
+        let line = dim(dim(self.theme.foreground, self.theme.background), self.theme.background);
+        for divider in &dividers {
+            ui.painter().rect_filled(divider.line, 0.0, line);
+            // A wider strip than the line itself is easier to grab.
+            let grip = divider.line.expand(3.0);
+            let response = ui.interact(grip, ui.make_persistent_id(("divider", &divider.path)), Sense::drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(match divider.direction {
+                    Direction::Right => egui::CursorIcon::ResizeHorizontal,
+                    Direction::Below => egui::CursorIcon::ResizeVertical,
+                });
+            }
+            if response.dragged()
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let ratio = match divider.direction {
+                    Direction::Right => (pointer.x - divider.area.left()) / divider.area.width(),
+                    Direction::Below => (pointer.y - divider.area.top()) / divider.area.height(),
+                };
+                tab.tree.set_ratio(&divider.path, ratio);
+            }
+            if response.drag_stopped() {
+                self.dirty = true;
+            }
+        }
+        tab.rects = rects;
+    }
+
+    /// The tabs' names: the one the user gave, or "untitled". A name is only a label: it
+    /// doesn't follow the shell's folder or title, and changing it changes nothing else.
+    fn tab_titles(&self) -> Vec<String> {
+        self.tabs.iter().map(|tab| tab.name.clone().unwrap_or_else(|| UNTITLED.to_owned())).collect()
+    }
+
+    // MARK: - Keyboard
+
+    /// The answer to the question, if one is asked: Enter or Y closes, Esc or N cancels.
+    /// The question takes every key while it is shown.
+    fn question_input(&mut self, ctx: &egui::Context) {
+        let Some(question) = &self.question else { return };
+        let closing = question.closing;
+        let mut answer = None;
+        ctx.input_mut(|input| {
+            for event in std::mem::take(&mut input.events) {
+                match event {
+                    egui::Event::Key { key: Key::Enter | Key::Y, pressed: true, .. } => answer = Some(true),
+                    egui::Event::Key { key: Key::Escape | Key::N, pressed: true, .. } => answer = Some(false),
+                    egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) => {}
+                    other => input.events.push(other),
+                }
+            }
+        });
+        match answer {
+            Some(true) => {
+                self.question = None;
+                self.close(closing);
+            }
+            Some(false) => self.question = None,
+            None => {}
+        }
+    }
+
+    /// Opens the command list on a double ⌘ press, and while it is open, gives it the keyboard.
+    fn command_list_input(&mut self, ctx: &egui::Context) {
+        let (events, time) = ctx.input(|input| (input.events.clone(), input.time));
+        // TERMITE_TRACE_KEYS=1 prints the keyboard events, to debug shortcuts.
+        if std::env::var_os("TERMITE_TRACE_KEYS").is_some() {
+            for event in events.iter().filter(|e| matches!(e, egui::Event::Key { .. } | egui::Event::ModifiersChanged(_))) {
+                eprintln!("{time:.3} {event:?}");
+            }
+        }
+        if self.double_tap.update(&events, time) && self.question.is_none() && self.renaming.is_none() {
+            self.palette = if self.palette.is_some() { None } else { Some(Palette::default()) };
+        }
+        let Some(palette) = &mut self.palette else { return };
+        // Keys and text go to the list, not to the shell.
+        let typed = ctx.input_mut(|input| {
+            let (typed, rest) = std::mem::take(&mut input.events)
+                .into_iter()
+                .partition(|event| matches!(event, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_)));
+            input.events = rest;
+            typed
+        });
+        match palette.handle(typed) {
+            Outcome::Stay => {}
+            Outcome::Close => self.palette = None,
+            Outcome::Run(command, args) => {
+                let cwd = self.panes.get(&self.tabs[self.active].focused).and_then(Pane::cwd);
+                let cwd = cwd.or_else(|| std::env::var_os("HOME").map(Into::into)).unwrap_or_else(|| "/".into());
+                match (command.run)(&commands::Context { cwd }, &args) {
+                    Ok(()) => self.palette = None,
+                    Err(error) => palette.error = Some(error),
+                }
+            }
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.question.is_some() || self.renaming.is_some() {
+            return;
+        }
+        #[derive(Default)]
+        struct Asked {
+            zoom: Option<f32>,
+            split: Option<Direction>,
+            close: bool,
+            new_tab: bool,
+            tab: Option<usize>,
+            step: i32,
+            focus: Option<Key>,
+        }
+        let mut asked = Asked::default();
+        let size = self.font_size;
+        ctx.input_mut(|input| {
+            if ZOOM_IN.iter().any(|shortcut| input.consume_shortcut(shortcut)) {
+                asked.zoom = Some((size + 1.0).min(36.0));
+            }
+            if input.consume_shortcut(&ZOOM_OUT) {
+                asked.zoom = Some((size - 1.0).max(8.0));
+            }
+            if input.consume_shortcut(&ZOOM_RESET) {
+                asked.zoom = Some(DEFAULT_FONT_SIZE);
+            }
+            if input.consume_shortcut(&TOGGLE_STATS) {
+                self.stats = if self.stats.is_some() { None } else { Some(FrameStats::default()) };
+            }
+            // The ⇧ versions first: ⌘D would also match ⇧⌘D.
+            if input.consume_shortcut(&SPLIT_BELOW) {
+                asked.split = Some(Direction::Below);
+            } else if input.consume_shortcut(&SPLIT_RIGHT) {
+                asked.split = Some(Direction::Right);
+            }
+            asked.close = input.consume_shortcut(&CLOSE_PANE);
+            asked.new_tab = input.consume_shortcut(&NEW_TAB);
+            if input.consume_shortcut(&NEXT_TAB) {
+                asked.step = 1;
+            } else if input.consume_shortcut(&PREVIOUS_TAB) {
+                asked.step = -1;
+            }
+            asked.tab = TAB_KEYS.iter().position(|key| input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, *key)));
+            let move_focus = Modifiers::COMMAND.plus(Modifiers::ALT);
+            asked.focus = FOCUS_KEYS.into_iter().find(|key| input.consume_shortcut(&KeyboardShortcut::new(move_focus, *key)));
+        });
+        if let Some(size) = asked.zoom {
+            self.font_size = size;
+            for pane in self.panes.values_mut() {
+                pane.set_font_size(size);
+            }
+        }
+        if let Some(direction) = asked.split {
+            self.new_pane(ctx, direction);
+        }
+        if asked.close {
+            self.request_close(Closing::Pane(self.focused()));
+        }
+        if asked.new_tab {
+            self.new_tab(ctx);
+        }
+        if asked.step != 0 {
+            let count = self.tabs.len() as i32;
+            self.select_tab(((self.active as i32 + asked.step).rem_euclid(count)) as usize);
+        }
+        if let Some(index) = asked.tab {
+            // ⌘9 is the last tab, as in browsers.
+            self.select_tab(if index == 8 { self.tabs.len() - 1 } else { index });
+        }
+        if let Some(key) = asked.focus {
+            self.move_focus(key);
+        }
+    }
+
+    /// TERMITE_SCRIPT: `t` new tab, `r` / `b` split right / below, `w` close the focused pane,
+    /// `e` edit the tab's name, `1`–`9` select a tab. Run once, a second after launch (once the shells are up).
+    fn run_script(&mut self, ctx: &egui::Context) {
+        if self.script.is_none() {
+            return;
+        }
+        if ctx.input(|input| input.time) < 1.0 {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        for c in self.script.take().unwrap_or_default().chars() {
+            match c {
+                't' => self.new_tab(ctx),
+                'r' => self.new_pane(ctx, Direction::Right),
+                'b' => self.new_pane(ctx, Direction::Below),
+                'w' => self.request_close(Closing::Pane(self.focused())),
+                'e' => {
+                    let text = self.tab_titles()[self.active].clone();
+                    self.renaming = Some(window_bar::Rename { index: self.active, text, started: false });
+                }
+                '1'..='9' => self.select_tab(c as usize - '1' as usize),
+                _ => {}
+            }
+        }
+    }
+
+    fn paint_stats(&mut self, ui: &egui::Ui, window: Rect, started: Instant, frame: &eframe::Frame) {
+        let focused = self.tabs[self.active].focused;
+        let (Some(stats), Some(pane)) = (&mut self.stats, self.panes.get(&focused)) else { return };
+        stats.frames.push_back((started, started.elapsed()));
+        while stats.frames.front().is_some_and(|(at, _)| started.duration_since(*at) > Duration::from_secs(1)) {
+            stats.frames.pop_front();
+        }
+        let worst = stats.frames.iter().map(|(_, d)| *d).max().unwrap_or_default();
+        let grid = pane.view().stats;
+        let text = format!(
+            "{} fps · ours {:.2} ms (worst {:.2}; lock {:.2}, layout {:.2}) · frame cpu {:.2} ms · {} rows redone · {} runs",
+            stats.frames.len(),
+            started.elapsed().as_secs_f64() * 1000.0,
+            worst.as_secs_f64() * 1000.0,
+            pane.timings.lock_wait.as_secs_f64() * 1000.0,
+            pane.timings.layout.as_secs_f64() * 1000.0,
+            frame.info().cpu_usage.unwrap_or(0.0) * 1000.0,
+            grid.dirty_rows,
+            grid.runs,
+        );
+        let slow = started.elapsed() > Duration::from_millis(4);
+        if std::env::var_os("TERMITE_STATS").is_some() && (slow || stats.printed.is_none_or(|at| at.elapsed() >= Duration::from_secs(1))) {
+            stats.printed = Some(started);
+            eprintln!("{text}");
+        }
+        let font = egui::FontId::proportional(11.0);
+        let galley = ui.painter().layout_no_wrap(text, font, egui::Color32::WHITE);
+        let pos = window.right_bottom() - galley.size() - egui::vec2(14.0, 12.0);
+        ui.painter().rect_filled(Rect::from_min_size(pos, galley.size()).expand(5.0), 6.0, egui::Color32::from_black_alpha(190));
+        ui.painter().galley(pos, galley, egui::Color32::WHITE);
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let started = Instant::now();
+        let ctx = ui.ctx().clone();
+
+        // The window's close button: ask first if programs still run.
+        if ctx.input(|input| input.viewport().close_requested()) && !self.closing_window {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.request_close(Closing::Window);
+        }
+        // Hidden tabs' panes too: their shells may set a title or exit.
+        for pane in self.panes.values_mut() {
+            pane.handle_events(&ctx);
+        }
+        self.close_exited_panes();
+        self.run_script(&ctx);
+        self.question_input(&ctx);
+        self.shortcuts(&ctx);
+        self.command_list_input(&ctx);
+        if self.closing_window {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        let window = ui.max_rect();
+        let (bar, area) = if title_bar::integrated() {
+            window.split_top_bottom_at_y(window.top() + title_bar::HEIGHT)
+        } else {
+            (Rect::NOTHING, window)
+        };
+        if title_bar::integrated() {
+            let titles = self.tab_titles();
+            let response = window_bar::show(ui, bar, &titles, self.active, self.renaming.as_mut());
+            if let Some(index) = response.rename {
+                self.select_tab(index);
+                self.renaming = Some(window_bar::Rename { index, text: titles[index].clone(), started: false });
+                ctx.request_repaint();
+            }
+            if let Some(keep) = response.rename_done
+                && let Some(rename) = self.renaming.take()
+                && keep
+                && let Some(tab) = self.tabs.get_mut(rename.index)
+            {
+                // An empty name makes it "untitled" again.
+                let name = rename.text.trim();
+                tab.name = (!name.is_empty()).then(|| name.to_owned());
+                self.dirty = true;
+            }
+            if response.new_pane {
+                self.new_pane(&ctx, Direction::Right);
+            }
+            if response.new_pane_below {
+                self.new_pane(&ctx, Direction::Below);
+            }
+            if response.new_tab {
+                self.new_tab(&ctx);
+            }
+            if let Some(index) = response.select {
+                self.select_tab(index);
+            }
+            if let Some(index) = response.close {
+                self.request_close(Closing::Tab(index));
+            }
+            if self.closing_window {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+        }
+
+        self.show_panes(ui, area);
+
+        let cell = self.focused_pane().map(|pane| pane.view().cell()).unwrap_or_default();
+        if let Some(question) = &self.question {
+            let over = if question.closing == Closing::Window { Some(area) } else { self.focused_rect() };
+            if let Some(rect) = over {
+                palette::paint_question(ui.painter(), rect, &self.theme, self.font_size, cell, &question.question, &question.detail);
+            }
+        } else if let Some(palette) = &self.palette
+            && let Some(rect) = self.focused_rect()
+        {
+            palette.paint(ui.painter(), rect, &self.theme, self.font_size, cell);
+        }
+
+        // The window's title (Mission Control, the Window menu) follows the focused pane.
+        // Only when it changes: sending a viewport command asks for another frame.
+        let focused = self.focused();
+        if let Some(pane) = self.panes.get_mut(&focused)
+            && std::mem::take(&mut pane.title_changed)
+        {
+            let title = pane.title.clone().unwrap_or_else(|| "Termite".to_owned());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+
+        self.window = ctx.input(|input| {
+            let viewport = input.viewport();
+            let size = viewport.inner_rect?.size();
+            Some(SavedWindow { position: viewport.outer_rect.map(|r| [r.min.x, r.min.y]), size: [size.x, size.y] })
+        });
+        if self.dirty || self.saved_at.elapsed() >= SAVE_EVERY {
+            self.save();
+        }
+
+        if self.stats.is_some() {
+            self.paint_stats(ui, window, started, frame);
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.save();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.theme.background.to_normalized_gamma_f32()
+    }
+}

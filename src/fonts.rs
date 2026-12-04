@@ -9,6 +9,7 @@ use egui::{FontData, FontDefinitions, FontFamily, FontId};
 const BOLD: &str = "mono-bold";
 const ITALIC: &str = "mono-italic";
 const BOLD_ITALIC: &str = "mono-bold-italic";
+const SANS_SEMIBOLD: &str = "sans-semibold";
 
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
@@ -22,10 +23,11 @@ pub fn install(ctx: &egui::Context) {
     add(ITALIC, include_bytes!("../assets/fonts/IBMPlexMono-Italic.ttf"));
     add(BOLD_ITALIC, include_bytes!("../assets/fonts/IBMPlexMono-BoldItalic.ttf"));
     add("plex-sans", include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"));
+    add(SANS_SEMIBOLD, include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"));
 
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "plex-mono".to_owned());
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "plex-sans".to_owned());
-    for name in [BOLD, ITALIC, BOLD_ITALIC] {
+    for name in [BOLD, ITALIC, BOLD_ITALIC, SANS_SEMIBOLD] {
         let mut family = vec![name.to_owned()];
         family.extend(fallbacks.iter().cloned());
         fonts.families.insert(FontFamily::Name(name.into()), family);
@@ -42,4 +44,9 @@ pub fn mono(size: f32, bold: bool, italic: bool) -> FontId {
         (true, true) => FontFamily::Name(BOLD_ITALIC.into()),
     };
     FontId::new(size, family)
+}
+
+/// The interface font: IBM Plex Sans, regular or semibold (titles, the active tab).
+pub fn sans(size: f32, semibold: bool) -> FontId {
+    if semibold { FontId::new(size, FontFamily::Name(SANS_SEMIBOLD.into())) } else { FontId::proportional(size) }
 }

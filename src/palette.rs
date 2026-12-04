@@ -182,6 +182,24 @@ impl Palette {
     }
 }
 
+/// A yes-or-no question over the bottom of `area`, in the style of the command list:
+/// `question`, then `detail` and the keys to answer with.
+pub fn paint_question(painter: &Painter, area: Rect, theme: &Theme, font_size: f32, cell: Vec2, question: &str, detail: &str) {
+    let font = fonts::mono(font_size, false, false);
+    let bold = fonts::mono(font_size, true, false);
+    let faint = dim(theme.foreground, theme.background);
+    let height = cell.y * 3.0 + 2.0 * PADDING;
+    let card = Rect::from_min_max(pos2(area.left(), area.bottom() - height), area.max);
+    painter.rect_filled(card, 0.0, theme.background);
+    painter.hline(card.x_range(), card.top(), Stroke::new(1.0, dim(faint, theme.background)));
+    let line = |row: f32| pos2(card.left() + PADDING, card.top() + PADDING + cell.y * (row + 0.5));
+    let indent = vec2(2.0 * cell.x, 0.0);
+    painter.text(line(0.0), Align2::LEFT_CENTER, "?", bold.clone(), theme.cursor);
+    painter.text(line(0.0) + indent, Align2::LEFT_CENTER, question, bold, theme.foreground);
+    painter.text(line(1.0) + indent, Align2::LEFT_CENTER, detail, font.clone(), faint);
+    painter.text(line(2.0) + indent, Align2::LEFT_CENTER, "Enter to close · Esc to cancel", font, theme.cursor);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

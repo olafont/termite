@@ -113,34 +113,6 @@ pub fn arguments(query: &str) -> &str {
     query.trim_start().split_once(' ').map_or("", |(_, rest)| rest.trim())
 }
 
-/// The folder the pane's foreground process (usually the shell) is in.
-#[cfg(target_os = "macos")]
-pub fn foreground_cwd(pty_fd: std::os::fd::RawFd) -> Option<PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    // SAFETY: plain system calls on a descriptor we own and a zeroed struct of the size we pass.
-    unsafe {
-        let pid = libc::tcgetpgrp(pty_fd);
-        if pid <= 0 {
-            return None;
-        }
-        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
-        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
-        let read = libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size);
-        if read != size {
-            return None;
-        }
-        let path = CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast());
-        Some(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn foreground_cwd(_pty_fd: std::os::fd::RawFd) -> Option<PathBuf> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

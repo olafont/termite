@@ -41,9 +41,11 @@ struct Listener {
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         if !matches!(event, Event::Wakeup | Event::MouseCursorDirty | Event::CursorBlinkingChange) {
+            // Titles, exits, replies: always looked at, even for a pane in a hidden tab.
             let _ = self.events.send(event);
-        }
-        if !self.repaint_pending.swap(true, Ordering::AcqRel) {
+            self.ctx.request_repaint();
+        } else if !self.repaint_pending.swap(true, Ordering::AcqRel) {
+            // New output: at most one repaint per frame, however much arrives.
             self.ctx.request_repaint();
         }
     }
@@ -70,6 +72,8 @@ pub struct Pane {
     pub title_changed: bool,
     /// The pseudo-terminal, to find which folder its foreground process is in.
     pty_fd: std::os::fd::RawFd,
+    /// The folder the shell was started in.
+    start_cwd: Option<PathBuf>,
     pub exited: bool,
     pub timings: Timings,
     /// The terminal's modes as of the last sync (cursor keys, bracketed paste, …).
@@ -93,7 +97,7 @@ impl Pane {
                     tty::Shell::new(program, words)
                 })
             }),
-            working_directory: cwd,
+            working_directory: cwd.clone(),
             drain_on_exit: true,
             env: HashMap::from([
                 ("TERM".to_owned(), "xterm-256color".to_owned()),
@@ -121,6 +125,7 @@ impl Pane {
             title: None,
             title_changed: false,
             pty_fd,
+            start_cwd: cwd.or_else(|| std::env::current_dir().ok()),
             exited: false,
             timings: Timings::default(),
             mode: TermMode::default(),
@@ -130,7 +135,13 @@ impl Pane {
 
     /// The folder the shell (or the program running in it) is in.
     pub fn cwd(&self) -> Option<PathBuf> {
-        crate::commands::foreground_cwd(self.pty_fd)
+        // Until the shell is up, the folder it was started in.
+        crate::process::foreground_cwd(self.pty_fd).or_else(|| self.start_cwd.clone())
+    }
+
+    /// The program running in the pane, if it isn't just the shell waiting at its prompt.
+    pub fn running_program(&self) -> Option<String> {
+        if self.exited { None } else { crate::process::running_program(self.pty_fd) }
     }
 
     pub fn view(&self) -> &GridView {
@@ -146,7 +157,8 @@ impl Pane {
     }
 
     /// Draws the pane in `rect` and, if `focused`, sends it this frame's keyboard input.
-    pub fn show(&mut self, ui: &mut Ui, rect: Rect, focused: bool) {
+    /// Returns true when the pane was clicked (to take the focus).
+    pub fn show(&mut self, ui: &mut Ui, rect: Rect, id: egui::Id, focused: bool) -> bool {
         self.repaint_pending.store(false, Ordering::Release);
         self.handle_events(ui.ctx());
 
@@ -158,7 +170,9 @@ impl Pane {
         let inner = rect.shrink(PADDING);
         let columns = ((inner.width() / cell.x).floor() as u16).max(2);
         let lines = ((inner.height() / cell.y).floor() as u16).max(1);
-        let response = ui.interact(rect, ui.make_persistent_id("pane"), Sense::click_and_drag());
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let hovered = response.contains_pointer();
+        let pressed = hovered && ui.input(|input| input.pointer.any_pressed());
 
         // Never wait long for the reader thread: if it is busy parsing, paint what we have and
         // catch up next frame. After two frames in a row, wait (fairly) so output still shows.
@@ -178,7 +192,8 @@ impl Pane {
                     term.resize(TermSize::new(columns as usize, lines as usize));
                     self.notifier.on_resize(self.size);
                 }
-                if focused {
+                // The wheel scrolls the pane under the pointer, focused or not.
+                if hovered {
                     self.scroll(ui, &mut term, cell);
                 }
                 self.view.sync(&mut term);
@@ -205,6 +220,7 @@ impl Pane {
         let snap = |v: f32| (v * pixels_per_point).round() / pixels_per_point;
         let origin = egui::pos2(snap(inner.min.x), snap(inner.min.y));
         self.view.paint(&painter, origin, focused);
+        pressed
     }
 
     fn set_title(&mut self, title: Option<String>) {
@@ -215,7 +231,7 @@ impl Pane {
     }
 
     /// Handles what the terminal asked for since the last frame.
-    fn handle_events(&mut self, ctx: &egui::Context) {
+    pub fn handle_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Title(title) => self.set_title(Some(title)),
@@ -310,5 +326,21 @@ mod tests {
         let pane = Pane::spawn(&ctx, Some(command), None, Theme::LIGHT, 13.0).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(700));
         assert_eq!(pane.cwd(), Some(PathBuf::from("/usr/share")));
+    }
+
+    #[test]
+    fn tells_a_running_program_from_a_waiting_shell() {
+        let ctx = egui::Context::default();
+        let spawn = |words: &[&str]| {
+            let command = words.iter().map(|w| w.to_string()).collect();
+            Pane::spawn(&ctx, Some(command), None, Theme::LIGHT, 13.0).unwrap()
+        };
+        let busy = spawn(&["/bin/sleep", "3"]);
+        let idle = spawn(&["/bin/sh"]); // waits at its prompt
+        let root = spawn(&["/usr/bin/top", "-l", "0"]); // setuid: its name can't be read
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert_eq!(busy.running_program().as_deref(), Some("sleep"));
+        assert_eq!(idle.running_program(), None);
+        assert_eq!(root.running_program().as_deref(), Some("a program"));
     }
 }

@@ -1,0 +1,202 @@
+//! The bar across the top of the window: dark navy, with the tabs (the active one in white on
+//! a lighter pill, with its ×), a + for a new tab, and at the right the button for a new pane.
+//! It replaces the macOS title bar (see `title_bar.rs`), whose traffic lights stay at its left.
+
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+
+use crate::{fonts, title_bar};
+
+pub const NAVY: Color32 = Color32::from_rgb(0x1b, 0x24, 0x33);
+const TEXT: Color32 = Color32::from_rgb(0xf2, 0xf4, 0xf7);
+const DIMMED: Color32 = Color32::from_rgb(0x9a, 0xa5, 0xb5);
+const ACCENT: Color32 = Color32::from_rgb(0x5b, 0x8d, 0xef);
+const ICON: Color32 = Color32::from_rgb(0xd5, 0xdb, 0xe4);
+const TAB_HEIGHT: f32 = 24.0;
+const TAB_MAX_WIDTH: f32 = 200.0;
+const TAB_MIN_WIDTH: f32 = 70.0;
+/// Room kept at the right for the two new-pane buttons.
+const RIGHT_BUTTONS: f32 = 80.0;
+
+/// What the user did in the bar this frame.
+#[derive(Default)]
+pub struct BarResponse {
+    /// A new pane to the right (⌘D).
+    pub new_pane: bool,
+    /// A new pane below (⇧⌘D).
+    pub new_pane_below: bool,
+    pub new_tab: bool,
+    pub select: Option<usize>,
+    pub close: Option<usize>,
+    /// A tab was double-clicked: its name is to be edited.
+    pub rename: Option<usize>,
+    /// The name being edited is done with: kept (true, Enter or a click elsewhere) or not (Esc).
+    pub rename_done: Option<bool>,
+}
+
+/// A tab name being edited.
+pub struct Rename {
+    pub index: usize,
+    pub text: String,
+    /// Whether the field has had the keyboard yet (it gets it, with all its text selected,
+    /// on its first frame).
+    pub started: bool,
+}
+
+/// Draws the bar in `bar` with one tab per title, `active` being the one shown, and the field
+/// for a tab's new name when one is being edited.
+pub fn show(ui: &mut Ui, bar: Rect, titles: &[String], active: usize, mut renaming: Option<&mut Rename>) -> BarResponse {
+    let mut response = BarResponse::default();
+    ui.painter().rect_filled(bar, 0.0, NAVY);
+    title_bar::show(ui, bar, ui.make_persistent_id("window-bar"), |ui| {
+        let left = ui.max_rect().left();
+        let space = (bar.right() - RIGHT_BUTTONS - left - 32.0).max(0.0);
+        let width = (space / titles.len().max(1) as f32).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
+        let mut x = left;
+        for (index, title) in titles.iter().enumerate() {
+            let rect = Rect::from_min_size(pos2(x, bar.center().y - TAB_HEIGHT / 2.0), vec2(width, TAB_HEIGHT));
+            match renaming.as_deref_mut().filter(|rename| rename.index == index) {
+                Some(rename) => response.rename_done = rename_field(ui, rect, rename),
+                None => match tab(ui, rect, title, index == active, index) {
+                    TabClick::Select => response.select = Some(index),
+                    TabClick::Close => response.close = Some(index),
+                    TabClick::Rename => response.rename = Some(index),
+                    TabClick::None => {}
+                },
+            }
+            x += width + 4.0;
+        }
+        let plus = Rect::from_min_size(pos2(x, bar.center().y - 12.0), vec2(24.0, 24.0));
+        response.new_tab = icon_button(ui, plus, "plus", "New tab (⌘T)", plus_icon).clicked();
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(8.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 24.0), Sense::hover());
+            response.new_pane = icon_button(ui, rect, "split", "New pane to the right (⌘D)", split_icon).clicked();
+            ui.add_space(2.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 24.0), Sense::hover());
+            response.new_pane_below = icon_button(ui, rect, "split-below", "New pane below (⇧⌘D)", split_below_icon).clicked();
+        });
+    });
+    response
+}
+
+enum TabClick {
+    None,
+    Select,
+    Close,
+    Rename,
+}
+
+/// The field for a tab's new name, in place of the tab. Some(true) when done (Enter, or a
+/// click elsewhere), Some(false) when cancelled (Esc).
+fn rename_field(ui: &mut Ui, rect: Rect, rename: &mut Rename) -> Option<bool> {
+    ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(34));
+    ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+    let field = egui::TextEdit::singleline(&mut rename.text)
+        .id(ui.make_persistent_id("tab-rename"))
+        .frame(egui::Frame::NONE)
+        .font(fonts::sans(12.0, true))
+        .text_color(TEXT)
+        .align(egui::Align2::LEFT_CENTER);
+    let inner = rect.shrink2(vec2(10.0, 0.0));
+    let mut output = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| field.show(ui)).inner;
+    if !rename.started {
+        rename.started = true;
+        output.response.request_focus();
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(rename.text.chars().count()));
+        output.state.cursor.set_char_range(Some(all));
+        output.state.store(ui.ctx(), output.response.id);
+        return None;
+    }
+    if output.response.lost_focus() || !output.response.has_focus() {
+        return Some(!ui.input(|input| input.key_pressed(egui::Key::Escape)));
+    }
+    None
+}
+
+/// One tab: its title, cut with … when too long, and a × (always on the active tab, on hover
+/// on the others).
+fn tab(ui: &mut Ui, rect: Rect, title: &str, active: bool, index: usize) -> TabClick {
+    let response = ui.interact(rect, ui.make_persistent_id(("tab", index)), Sense::click());
+    let close_rect = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(16.0, 16.0));
+    let close = ui.interact(close_rect, ui.make_persistent_id(("tab-close", index)), Sense::click());
+    let hovered = response.hovered() || close.hovered();
+
+    let fill = if active {
+        Color32::from_white_alpha(34)
+    } else if hovered {
+        Color32::from_white_alpha(16)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+
+    let show_close = active || hovered;
+    let text_width = rect.width() - 20.0 - if show_close { 16.0 } else { 0.0 };
+    let color = if active { TEXT } else { DIMMED };
+    let mut job = LayoutJob::single_section(title.to_owned(), TextFormat::simple(fonts::sans(12.0, active), color));
+    job.wrap = TextWrapping::truncate_at_width(text_width.max(10.0));
+    let galley = ui.painter().layout_job(job);
+    let at = Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
+
+    if show_close {
+        if close.hovered() {
+            ui.painter().rect_filled(close_rect, CornerRadius::same(4), Color32::from_white_alpha(30));
+        }
+        let c = close_rect.center();
+        let stroke = Stroke::new(1.2, if active { TEXT } else { DIMMED });
+        ui.painter().line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], stroke);
+        ui.painter().line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], stroke);
+        if close.clicked() {
+            return TabClick::Close;
+        }
+    }
+    if response.double_clicked() {
+        return TabClick::Rename;
+    }
+    if response.middle_clicked() {
+        return TabClick::Close;
+    }
+    if response.clicked() && !active {
+        return TabClick::Select;
+    }
+    TabClick::None
+}
+
+/// A borderless button showing `icon`, with a light pill behind it on hover.
+fn icon_button(ui: &mut Ui, rect: Rect, id: &str, tooltip: &str, icon: fn(&egui::Painter, Rect)) -> egui::Response {
+    let response = ui.interact(rect, ui.make_persistent_id(("bar-button", id)), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(28));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    icon(ui.painter(), rect);
+    response.on_hover_text(RichText::new(tooltip).size(12.0))
+}
+
+/// Two panes side by side: a rounded rectangle with a line down its middle.
+fn split_icon(painter: &egui::Painter, rect: Rect) {
+    let frame = Rect::from_center_size(rect.center(), vec2(15.0, 12.0));
+    let stroke = Stroke::new(1.3, ICON);
+    painter.rect_stroke(frame, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+    let x = frame.center().x;
+    painter.line_segment([pos2(x, frame.top()), pos2(x, frame.bottom())], stroke);
+}
+
+/// Two panes one above the other: a rounded rectangle with a line across its middle.
+fn split_below_icon(painter: &egui::Painter, rect: Rect) {
+    let frame = Rect::from_center_size(rect.center(), vec2(15.0, 12.0));
+    let stroke = Stroke::new(1.3, ICON);
+    painter.rect_stroke(frame, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+    let y = frame.center().y;
+    painter.line_segment([pos2(frame.left(), y), pos2(frame.right(), y)], stroke);
+}
+
+fn plus_icon(painter: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.4, ICON);
+    painter.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
+    painter.line_segment([c + vec2(0.0, -5.0), c + vec2(0.0, 5.0)], stroke);
+}

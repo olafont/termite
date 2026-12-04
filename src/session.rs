@@ -1,0 +1,103 @@
+//! The session saved between launches: the window's place, its tabs with their names, how
+//! each tab is split, and the folder each pane's shell was in. Programs that were running
+//! aren't restored: each pane starts a new shell in its folder.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::Direction;
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct Session {
+    pub tabs: Vec<SavedTab>,
+    pub active: usize,
+    pub window: Option<SavedWindow>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct SavedWindow {
+    /// Top-left corner of the window, in points on the desktop.
+    pub position: Option<[f32; 2]>,
+    /// Size of the window's content, in points.
+    pub size: [f32; 2],
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub struct SavedTab {
+    /// The name the user gave the tab, if any.
+    pub name: Option<String>,
+    pub layout: SavedNode,
+    /// Which pane had the focus, counted in the order the panes appear in `layout`.
+    pub focused: usize,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub enum SavedNode {
+    Pane { cwd: Option<PathBuf> },
+    Split { direction: Direction, ratio: f32, first: Box<SavedNode>, second: Box<SavedNode> },
+}
+
+/// Where the session is kept: `TERMITE_SESSION` if set (for tests and screenshots), else
+/// `~/Library/Application Support/Termite/session.json`.
+pub fn path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TERMITE_SESSION") {
+        return Some(path.into());
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(home.join("Library/Application Support/Termite/session.json"))
+}
+
+pub fn load() -> Option<Session> {
+    let text = std::fs::read_to_string(path()?).ok()?;
+    let session: Session = serde_json::from_str(&text).ok()?;
+    (!session.tabs.is_empty()).then_some(session)
+}
+
+/// Writes the session, through a temporary file so that a crash never leaves half a file.
+pub fn save(session: &Session) {
+    let Some(path) = path() else { return };
+    let write = || -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let temporary = path.with_extension("json.tmp");
+        std::fs::write(&temporary, serde_json::to_vec_pretty(session)?)?;
+        std::fs::rename(&temporary, &path)
+    };
+    if let Err(error) = write() {
+        eprintln!("termite: couldn't save the session to {}: {error}", path.display());
+    }
+}
+
+/// Forgets the session: the next launch starts with one pane.
+pub fn forget() {
+    if let Some(path) = path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_reads_back_as_written() {
+        let session = Session {
+            tabs: vec![SavedTab {
+                name: Some("server".into()),
+                layout: SavedNode::Split {
+                    direction: Direction::Below,
+                    ratio: 0.3,
+                    first: Box::new(SavedNode::Pane { cwd: Some("/tmp".into()) }),
+                    second: Box::new(SavedNode::Pane { cwd: None }),
+                },
+                focused: 1,
+            }],
+            active: 0,
+            window: Some(SavedWindow { position: Some([10.0, 20.0]), size: [900.0, 560.0] }),
+        };
+        let text = serde_json::to_string(&session).unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&text).unwrap(), session);
+    }
+}

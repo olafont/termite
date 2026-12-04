@@ -189,3 +189,21 @@ send keystrokes to the window; needs a manual try.
 RustyText accepts a folder (2026-12-04, branch `folder-support` in ~/work/RustyText, installed
 in /Applications): the Open panel shows it, and the window's Open/Save panels and terminal
 start there. Checked end to end with `open -a RustyText <folder>`.
+
+**Window bar and panes (2026-12-04).** The navy window bar replaces the macOS title bar: the
+focused pane's title, and at the right a new-pane button (⌘D right, ⇧⌘D below). Panes split
+the window with 1 pt dividers you can drag; click or ⌘⌥ arrows to focus; ⌘W or `exit` closes a
+pane, and the window closes with its last one. A new pane starts in the focused pane's folder.
+Tabs live in the window bar: ⌘T new tab (in the focused pane's folder), ⌘1–9, ⇧⌘[ and ⇧⌘]
+to switch, × or middle-click to close. Closing a pane, tab or window that still runs a program
+asks first (Enter closes, Esc cancels); a shell at its prompt closes without asking. A setuid
+program such as `top` can't be named, so it shows as "a program".
+A tab is named "untitled" until renamed: double-click it (Enter keeps, Esc cancels, empty
+goes back to "untitled"). The name is only a label, unrelated to the shell's folder or title.
+The session (tabs, names, splits and their ratios, each pane's folder, the active tab, the
+window's size and place) is saved in `~/Library/Application Support/Termite/session.json` when
+something changes, every 30 s while in use, and on quit; the next launch restores it with new
+shells in those folders. Closing the last tab forgets it; `termite -e` neither loads nor saves
+it; `TERMITE_SESSION=path` uses another file.
+`TERMITE_SCRIPT=ttr` runs actions a second after launch (t tab, r/b split, w close, e rename,
+1–9 select), for screenshots.
