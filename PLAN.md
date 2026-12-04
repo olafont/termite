@@ -207,3 +207,19 @@ shells in those folders. Closing the last tab forgets it; `termite -e` neither l
 it; `TERMITE_SESSION=path` uses another file.
 `TERMITE_SCRIPT=ttr` runs actions a second after launch (t tab, r/b split, w close, e rename,
 1–9 select), for screenshots.
+
+**Themes (2026-12-04).** A theme button in the window bar opens Light / Dark / Custom and
+"Edit custom colours…". The choice is saved in `settings.json` (`TERMITE_SETTINGS` overrides);
+until one is picked, the theme follows macOS at launch. Custom reads `custom-theme.json` next to
+it (created from the current theme the first time), opened in RustyText for editing and reread
+when Termite's window gets the focus back and the file changed. Errors show in the menu.
+
+**Selection, find, links, mouse, bundle (2026-12-04).** Drag / double / triple click selects
+(alacritty's `Selection`), drawn as a tint over the cells; ⌘C copies. Programs that turn on
+mouse reporting get clicks, drags, motion and the wheel (SGR, UTF-8 or the original encoding,
+`src/mouse.rs`); ⇧ bypasses them. ⌘F opens a find bar (smart case, literal text, newest match
+first, Enter/⇧Enter or ↑/↓ to move, ⌘G/⇧⌘G), using alacritty's regex search; the match is the
+selection. ⌘-hover underlines a link (OSC 8, else a URL in the row's text), ⌘-click opens it.
+`scripts/bundle.sh [--install]` builds and signs `Termite.app` with the rusted-> icon
+(`assets/icon.svg`, rendered by `scripts/render-icon.sh`). Shells get `LANG=en_US.UTF-8` when
+Termite has no locale (opened from the Finder).

@@ -200,6 +200,29 @@ pub fn paint_question(painter: &Painter, area: Rect, theme: &Theme, font_size: f
     painter.text(line(2.0) + indent, Align2::LEFT_CENTER, "Enter to close · Esc to cancel", font, theme.cursor);
 }
 
+/// The find bar over the bottom of `area`: what is searched for, then the keys, or why
+/// nothing was found.
+pub fn paint_find(painter: &Painter, area: Rect, theme: &Theme, font_size: f32, cell: Vec2, query: &str, status: Option<&str>) {
+    let font = fonts::mono(font_size, false, false);
+    let bold = fonts::mono(font_size, true, false);
+    let faint = dim(theme.foreground, theme.background);
+    let height = cell.y * 2.0 + 2.0 * PADDING;
+    let card = Rect::from_min_max(pos2(area.left(), area.bottom() - height), area.max);
+    painter.rect_filled(card, 0.0, theme.background);
+    painter.hline(card.x_range(), card.top(), Stroke::new(1.0, dim(faint, theme.background)));
+    let line = |row: f32| pos2(card.left() + PADDING, card.top() + PADDING + cell.y * (row + 0.5));
+    let indent = vec2(2.0 * cell.x, 0.0);
+    painter.text(line(0.0), Align2::LEFT_CENTER, "/", bold.clone(), theme.cursor);
+    let typed = painter.text(line(0.0) + indent, Align2::LEFT_CENTER, query, bold, theme.foreground);
+    // A bar cursor after what was typed.
+    let x = if query.is_empty() { line(0.0).x + indent.x } else { typed.right() + 1.0 };
+    painter.vline(x, line(0.0).y - cell.y * 0.4..=line(0.0).y + cell.y * 0.4, Stroke::new(1.5, theme.cursor));
+    match status {
+        Some(status) => painter.text(line(1.0) + indent, Align2::LEFT_CENTER, status, font, theme.ansi[1]),
+        None => painter.text(line(1.0) + indent, Align2::LEFT_CENTER, "Enter: older · ⇧Enter: newer · Esc: close", font, faint),
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

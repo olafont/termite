@@ -15,14 +15,17 @@ use std::sync::Arc;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
-use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::search::{Match, RegexSearch};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::tty;
-use egui::{Event as UiEvent, Rect, Sense, Ui, Vec2};
+use egui::{Event as UiEvent, PointerButton, Pos2, Rect, Sense, Ui, Vec2};
 
-use crate::keys;
+use crate::{keys, mouse};
 use crate::render::GridView;
 use crate::theme::Theme;
 
@@ -80,6 +83,35 @@ pub struct Pane {
     mode: TermMode,
     /// Frames in a row painted without syncing because the reader held the terminal.
     skipped_frames: u32,
+    mouse: MouseState,
+    /// The selection's cells on screen, row by row: (line, first column, last column).
+    selected: Vec<(usize, usize, usize)>,
+    /// The link under the pointer while ⌘ is held: its line, its columns, its address.
+    hover_link: Option<(usize, std::ops::Range<usize>, String)>,
+    /// The search match shown (selected), to go on from.
+    found: Option<Match>,
+}
+
+#[derive(Default)]
+struct MouseState {
+    /// A selection is being dragged out.
+    selecting: bool,
+    /// The pointer moved since the button went down.
+    moved: bool,
+    /// The last press: when, where, and how many clicks in a row (for words and lines).
+    last_press: Option<(f64, (usize, usize), u8)>,
+    /// The button held down, as reported to the program.
+    reported_button: Option<u8>,
+    /// The cell of the last reported move, so a move within a cell isn't reported again.
+    reported_cell: Option<(usize, usize)>,
+}
+
+/// A cell of the pane on screen: line and column from the top left, and which half was hit.
+#[derive(Clone, Copy)]
+struct CellHit {
+    line: usize,
+    column: usize,
+    side: Side,
 }
 
 impl Pane {
@@ -99,11 +131,7 @@ impl Pane {
             }),
             working_directory: cwd.clone(),
             drain_on_exit: true,
-            env: HashMap::from([
-                ("TERM".to_owned(), "xterm-256color".to_owned()),
-                ("COLORTERM".to_owned(), "truecolor".to_owned()),
-                ("TERM_PROGRAM".to_owned(), "Termite".to_owned()),
-            ]),
+            env: shell_env(),
         };
         let pty = tty::new(&options, size, 0)?;
         let pty_fd = std::os::fd::AsRawFd::as_raw_fd(pty.file());
@@ -130,6 +158,10 @@ impl Pane {
             timings: Timings::default(),
             mode: TermMode::default(),
             skipped_frames: 0,
+            mouse: MouseState::default(),
+            selected: Vec::new(),
+            hover_link: None,
+            found: None,
         })
     }
 
@@ -146,6 +178,10 @@ impl Pane {
 
     pub fn view(&self) -> &GridView {
         &self.view
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.view.set_theme(theme);
     }
 
     pub fn set_font_size(&mut self, size: f32) {
@@ -170,9 +206,16 @@ impl Pane {
         let inner = rect.shrink(PADDING);
         let columns = ((inner.width() / cell.x).floor() as u16).max(2);
         let lines = ((inner.height() / cell.y).floor() as u16).max(1);
+        // Start the grid on a whole pixel so glyphs stay sharp.
+        let snap = |v: f32| (v * pixels_per_point).round() / pixels_per_point;
+        let origin = egui::pos2(snap(inner.min.x), snap(inner.min.y));
         let response = ui.interact(rect, id, Sense::click_and_drag());
         let hovered = response.contains_pointer();
         let pressed = hovered && ui.input(|input| input.pointer.any_pressed());
+        // Mouse events must not be lost (a release would leave a selection or a program's
+        // button stuck), so with any, wait for the terminal rather than skip the frame.
+        let mouse_events = (hovered || self.mouse.selecting || self.mouse.reported_button.is_some())
+            && ui.input(|input| input.events.iter().any(|e| matches!(e, UiEvent::PointerButton { .. } | UiEvent::PointerMoved(_))));
 
         // Never wait long for the reader thread: if it is busy parsing, paint what we have and
         // catch up next frame. After two frames in a row, wait (fairly) so output still shows.
@@ -180,7 +223,7 @@ impl Pane {
         let waited = std::time::Instant::now();
         let guard = match term.try_lock_unfair() {
             Some(guard) => Some(guard),
-            None if self.skipped_frames >= 2 => Some(term.lock()),
+            None if self.skipped_frames >= 2 || mouse_events => Some(term.lock()),
             None => None,
         };
         self.timings.lock_wait = waited.elapsed();
@@ -192,11 +235,21 @@ impl Pane {
                     term.resize(TermSize::new(columns as usize, lines as usize));
                     self.notifier.on_resize(self.size);
                 }
+                let grid = Grid { origin, cell, columns: columns as usize, lines: lines as usize };
+                if mouse_events {
+                    self.mouse_input(ui, &mut term, rect, grid);
+                }
                 // The wheel scrolls the pane under the pointer, focused or not.
                 if hovered {
-                    self.scroll(ui, &mut term, cell);
+                    self.scroll(ui, &mut term, grid);
                 }
+                self.hover_link = if hovered && ui.input(|input| input.modifiers.command) {
+                    ui.input(|input| input.pointer.hover_pos()).and_then(|pos| link_at(&term, grid.hit(pos)))
+                } else {
+                    None
+                };
                 self.view.sync(&mut term);
+                self.selected = selected_cells(&term, grid.lines);
                 self.mode = *term.mode();
             }
             None => {
@@ -209,18 +262,179 @@ impl Pane {
         if focused {
             self.handle_input(ui, mode);
         }
-        if response.hovered() {
+        if self.hover_link.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        } else if response.hovered() && !(mode.intersects(TermMode::MOUSE_MODE) && !ui.input(|input| input.modifiers.shift)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
 
         let laid_out = std::time::Instant::now();
         painter.fonts_mut(|fonts| self.view.layout(fonts));
         self.timings.layout = laid_out.elapsed();
-        // Start the grid on a whole pixel so glyphs stay sharp.
-        let snap = |v: f32| (v * pixels_per_point).round() / pixels_per_point;
-        let origin = egui::pos2(snap(inner.min.x), snap(inner.min.y));
         self.view.paint(&painter, origin, focused);
+        self.paint_overlays(&painter, origin, cell);
         pressed
+    }
+
+    /// The selection, as a tint over its cells, and the underline of the link under the pointer.
+    fn paint_overlays(&self, painter: &egui::Painter, origin: Pos2, cell: Vec2) {
+        let theme = self.view.theme();
+        let tint = theme.cursor.gamma_multiply(0.32);
+        for &(line, first, last) in &self.selected {
+            let top_left = origin + egui::vec2(first as f32 * cell.x, line as f32 * cell.y);
+            painter.rect_filled(Rect::from_min_size(top_left, egui::vec2((last + 1 - first) as f32 * cell.x, cell.y)), 0.0, tint);
+        }
+        if let Some((line, columns, _)) = &self.hover_link {
+            let y = origin.y + (*line as f32 + 1.0) * cell.y - 2.0;
+            let x = origin.x + columns.start as f32 * cell.x..=origin.x + columns.end as f32 * cell.x;
+            painter.hline(x, y, egui::Stroke::new(1.0, theme.cursor));
+        }
+    }
+
+    /// Clicks, drags and moves: reported to the program if it asked for the mouse (unless ⇧ is
+    /// held), else they select text. ⌘-click opens a link.
+    fn mouse_input(&mut self, ui: &Ui, term: &mut Term<Listener>, rect: Rect, grid: Grid) {
+        let mode = *term.mode();
+        let shift = ui.input(|input| input.modifiers.shift);
+        let report = mode.intersects(TermMode::MOUSE_MODE) && !shift;
+        let encoding = encoding(mode);
+        let offset = term.grid().display_offset();
+        let point = |hit: CellHit| Point::new(Line(hit.line as i32 - offset as i32), Column(hit.column));
+        let time = ui.input(|input| input.time);
+        for event in ui.input(|input| input.events.clone()) {
+            match event {
+                UiEvent::PointerButton { pos, button, pressed, modifiers } => {
+                    if pressed && !rect.contains(pos) {
+                        continue;
+                    }
+                    let hit = grid.hit(pos);
+                    if pressed && button == PointerButton::Primary && modifiers.command {
+                        if let Some((_, _, url)) = link_at(term, hit) {
+                            let _ = std::process::Command::new("open").arg(url).spawn();
+                        }
+                        continue;
+                    }
+                    if report {
+                        let code = match button {
+                            PointerButton::Primary => mouse::LEFT,
+                            PointerButton::Middle => mouse::MIDDLE,
+                            PointerButton::Secondary => mouse::RIGHT,
+                            _ => continue,
+                        };
+                        if pressed {
+                            self.mouse.reported_button = Some(code);
+                        } else if self.mouse.reported_button.take().is_none() {
+                            continue; // a release whose press wasn't ours
+                        }
+                        if let Some(bytes) = mouse::report(code, hit.column, hit.line, pressed, false, mouse_modifiers(modifiers), encoding) {
+                            self.write(bytes);
+                        }
+                        continue;
+                    }
+                    if button != PointerButton::Primary {
+                        continue;
+                    }
+                    if pressed {
+                        // Clicks in a row on the same cell: 2 selects a word, 3 a line.
+                        let clicks = match self.mouse.last_press {
+                            Some((at, cell, clicks)) if time - at < 0.4 && cell == (hit.line, hit.column) => clicks % 3 + 1,
+                            _ => 1,
+                        };
+                        self.mouse.last_press = Some((time, (hit.line, hit.column), clicks));
+                        let kind = match clicks {
+                            1 => SelectionType::Simple,
+                            2 => SelectionType::Semantic,
+                            _ => SelectionType::Lines,
+                        };
+                        term.selection = Some(Selection::new(kind, point(hit), hit.side));
+                        self.mouse.selecting = true;
+                        self.mouse.moved = false;
+                        self.found = None;
+                    } else if std::mem::take(&mut self.mouse.selecting) {
+                        let single = self.mouse.last_press.is_some_and(|(_, _, clicks)| clicks == 1);
+                        if single && !self.mouse.moved {
+                            term.selection = None; // a plain click selects nothing
+                        }
+                    }
+                }
+                UiEvent::PointerMoved(pos) => {
+                    let hit = grid.hit(pos);
+                    if report {
+                        if self.mouse.reported_cell == Some((hit.line, hit.column)) {
+                            continue;
+                        }
+                        self.mouse.reported_cell = Some((hit.line, hit.column));
+                        let modifiers = mouse_modifiers(ui.input(|input| input.modifiers));
+                        let button = match self.mouse.reported_button {
+                            Some(button) if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) => button,
+                            None if mode.contains(TermMode::MOUSE_MOTION) && rect.contains(pos) => mouse::NO_BUTTON,
+                            _ => continue,
+                        };
+                        if let Some(bytes) = mouse::report(button, hit.column, hit.line, true, true, modifiers, encoding) {
+                            self.write(bytes);
+                        }
+                    } else if self.mouse.selecting
+                        && let Some(selection) = &mut term.selection
+                    {
+                        selection.update(point(hit), hit.side);
+                        self.mouse.moved = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The selected text, for ⌘C.
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string().filter(|text| !text.is_empty())
+    }
+
+    /// Finds `query` in the screen and the scrollback, selects the match and scrolls to it.
+    /// `older`: search up (towards the history), else down. `again`: go on from the last match
+    /// instead of starting from the bottom. Ok(false) when there is no match.
+    pub fn find(&mut self, query: &str, older: bool, again: bool) -> Result<bool, String> {
+        let mut term = self.term.lock();
+        if query.is_empty() {
+            term.selection = None;
+            self.found = None;
+            return Ok(true);
+        }
+        // Smart case: a query in lower case finds any case.
+        let escaped = escape(query);
+        let pattern = if query.chars().any(char::is_uppercase) { escaped } else { format!("(?i){escaped}") };
+        let mut regex = RegexSearch::new(&pattern).map_err(|error| error.to_string())?;
+        let last = self.found.clone().filter(|_| again);
+        let found = if older {
+            let origin = match &last {
+                Some(found) => found.start().sub(&*term, Boundary::None, 1),
+                None => Point::new(term.bottommost_line(), term.last_column()),
+            };
+            term.search_next(&mut regex, origin, Direction::Left, Side::Left, None)
+        } else {
+            let origin = match &last {
+                Some(found) => found.end().add(&*term, Boundary::None, 1),
+                None => Point::new(term.topmost_line(), Column(0)),
+            };
+            term.search_next(&mut regex, origin, Direction::Right, Side::Right, None)
+        };
+        match &found {
+            Some(range) => {
+                let mut selection = Selection::new(SelectionType::Simple, *range.start(), Side::Left);
+                selection.update(*range.end(), Side::Right);
+                term.selection = Some(selection);
+                term.scroll_to_point(*range.start());
+            }
+            None => term.selection = None,
+        }
+        self.found = found.clone();
+        self.repaint_pending.store(false, Ordering::Release);
+        Ok(found.is_some())
+    }
+
+    /// Leaves the search: the match stays selected, to copy it.
+    pub fn end_find(&mut self) {
+        self.found = None;
     }
 
     fn set_title(&mut self, title: Option<String>) {
@@ -249,21 +463,32 @@ impl Pane {
         }
     }
 
-    /// Mouse wheel and trackpad: scroll back through history, or, in full-screen programs like
-    /// `less` and `vim`, send arrow keys as they expect.
-    fn scroll(&mut self, ui: &Ui, term: &mut Term<Listener>, cell: Vec2) {
+    /// Mouse wheel and trackpad: reported to programs that asked for the mouse; otherwise
+    /// they scroll back through history, or, in full-screen programs like `less` and `vim`,
+    /// send arrow keys as they expect.
+    fn scroll(&mut self, ui: &Ui, term: &mut Term<Listener>, grid: Grid) {
         let delta = ui.input(|input| input.smooth_scroll_delta.y);
         if delta == 0.0 {
             return;
         }
-        self.scroll_remainder += delta / cell.y;
+        self.scroll_remainder += delta / grid.cell.y;
         let lines = self.scroll_remainder.trunc() as i32;
         self.scroll_remainder -= lines as f32;
         if lines == 0 {
             return;
         }
         let mode = *term.mode();
-        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        let modifiers = ui.input(|input| input.modifiers);
+        if mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift {
+            let Some(pos) = ui.input(|input| input.pointer.hover_pos()) else { return };
+            let hit = grid.hit(pos);
+            let button = if lines > 0 { mouse::WHEEL_UP } else { mouse::WHEEL_DOWN };
+            for _ in 0..lines.unsigned_abs() {
+                if let Some(bytes) = mouse::report(button, hit.column, hit.line, true, false, mouse_modifiers(modifiers), encoding(mode)) {
+                    self.write(bytes);
+                }
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             let key: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => b"\x1bOA",
                 (true, false) => b"\x1b[A",
@@ -290,6 +515,13 @@ impl Pane {
                         text.into_bytes()
                     }
                 }
+                // ⌘C: the selection to the clipboard.
+                UiEvent::Copy => {
+                    if let Some(text) = self.term.lock().selection_to_string().filter(|text| !text.is_empty()) {
+                        ui.ctx().copy_text(text);
+                    }
+                    continue;
+                }
                 UiEvent::Key { key, pressed: true, modifiers, .. } => match keys::bytes(key, modifiers, app_cursor) {
                     Some(bytes) => bytes,
                     None => continue,
@@ -309,6 +541,107 @@ impl Pane {
     }
 }
 
+/// What the shell finds in its environment besides Termite's own: the terminal type, and a
+/// UTF-8 language when Termite has none (as when it is opened from the Finder or the Dock).
+fn shell_env() -> HashMap<String, String> {
+    let mut env = HashMap::from([
+        ("TERM".to_owned(), "xterm-256color".to_owned()),
+        ("COLORTERM".to_owned(), "truecolor".to_owned()),
+        ("TERM_PROGRAM".to_owned(), "Termite".to_owned()),
+        ("TERM_PROGRAM_VERSION".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
+    ]);
+    if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() && std::env::var_os("LC_CTYPE").is_none() {
+        env.insert("LANG".to_owned(), "en_US.UTF-8".to_owned());
+    }
+    env
+}
+
+/// Where the grid is drawn, to turn pointer positions into cells.
+#[derive(Clone, Copy)]
+struct Grid {
+    origin: Pos2,
+    cell: Vec2,
+    columns: usize,
+    lines: usize,
+}
+
+impl Grid {
+    /// The cell at `pos`, clamped to the grid (a drag past the edge stays on the edge cell).
+    fn hit(&self, pos: Pos2) -> CellHit {
+        let x = ((pos.x - self.origin.x) / self.cell.x).max(0.0);
+        let y = ((pos.y - self.origin.y) / self.cell.y).max(0.0);
+        let column = (x as usize).min(self.columns - 1);
+        let side = if x as usize >= self.columns || x.fract() >= 0.5 { Side::Right } else { Side::Left };
+        CellHit { line: (y as usize).min(self.lines - 1), column, side }
+    }
+}
+
+fn encoding(mode: TermMode) -> mouse::Encoding {
+    if mode.contains(TermMode::SGR_MOUSE) {
+        mouse::Encoding::Sgr
+    } else if mode.contains(TermMode::UTF8_MOUSE) {
+        mouse::Encoding::Utf8
+    } else {
+        mouse::Encoding::Normal
+    }
+}
+
+fn mouse_modifiers(modifiers: egui::Modifiers) -> mouse::Modifiers {
+    mouse::Modifiers { shift: modifiers.shift, alt: modifiers.alt, ctrl: modifiers.ctrl }
+}
+
+/// The selection's cells on screen, row by row.
+fn selected_cells(term: &Term<Listener>, lines: usize) -> Vec<(usize, usize, usize)> {
+    let Some(range) = term.selection.as_ref().and_then(|selection| selection.to_range(term)) else { return Vec::new() };
+    let offset = term.grid().display_offset() as i32;
+    let last_column = term.columns() - 1;
+    let first_line = range.start.line.0 + offset;
+    let last_line = range.end.line.0 + offset;
+    (first_line.max(0)..=last_line.min(lines as i32 - 1))
+        .map(|line| {
+            let (first, last) = if range.is_block {
+                (range.start.column.0, range.end.column.0)
+            } else {
+                (
+                    if line == first_line { range.start.column.0 } else { 0 },
+                    if line == last_line { range.end.column.0 } else { last_column },
+                )
+            };
+            (line as usize, first, last.min(last_column))
+        })
+        .collect()
+}
+
+/// The link at `hit`: an OSC 8 hyperlink if the program wrote one, else a web address in the
+/// text. Its line, its columns, its address.
+fn link_at(term: &Term<Listener>, hit: CellHit) -> Option<(usize, std::ops::Range<usize>, String)> {
+    let offset = term.grid().display_offset() as i32;
+    let row = &term.grid()[Line(hit.line as i32 - offset)];
+    let columns = term.columns();
+    if let Some(link) = row[Column(hit.column)].hyperlink() {
+        let same = |column: usize| row[Column(column)].hyperlink().is_some_and(|other| other == link);
+        let start = (0..=hit.column).rev().take_while(|&c| same(c)).last().unwrap_or(hit.column);
+        let end = (hit.column..columns).take_while(|&c| same(c)).last().unwrap_or(hit.column) + 1;
+        return Some((hit.line, start..end, link.uri().to_owned()));
+    }
+    let text: Vec<char> = (0..columns).map(|column| row[Column(column)].c).collect();
+    let range = mouse::link_at(&text, hit.column)?;
+    let url = text[range.clone()].iter().collect();
+    Some((hit.line, range, url))
+}
+
+/// `text` as a regular expression that matches it literally.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
 impl Drop for Pane {
     fn drop(&mut self) {
         let _ = self.notifier.0.send(Msg::Shutdown);
@@ -326,6 +659,23 @@ mod tests {
         let pane = Pane::spawn(&ctx, Some(command), None, Theme::LIGHT, 13.0).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(700));
         assert_eq!(pane.cwd(), Some(PathBuf::from("/usr/share")));
+    }
+
+    #[test]
+    fn finds_text_and_selects_it_for_copying() {
+        let ctx = egui::Context::default();
+        let command = ["/bin/sh", "-c", "printf 'one Two three\\nfour two five\\n'; sleep 3"].map(String::from).to_vec();
+        let mut pane = Pane::spawn(&ctx, Some(command), None, Theme::LIGHT, 13.0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        // Lower case finds any case; the newest match comes first.
+        assert_eq!(pane.find("two", true, false), Ok(true));
+        assert_eq!(pane.selected_text().as_deref(), Some("two"));
+        assert_eq!(pane.find("two", true, true), Ok(true));
+        assert_eq!(pane.selected_text().as_deref(), Some("Two"));
+        // A capital letter makes the case count; special characters are taken literally.
+        assert_eq!(pane.find("TWO", true, false), Ok(false));
+        assert_eq!(pane.find("e (", true, false), Ok(false));
+        assert_eq!(pane.selected_text(), None);
     }
 
     #[test]

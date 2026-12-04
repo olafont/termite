@@ -116,6 +116,13 @@ impl GridView {
         self.cell
     }
 
+    pub fn set_theme(&mut self, theme: Theme) {
+        if theme != self.theme {
+            self.theme = theme;
+            self.invalid = true;
+        }
+    }
+
     pub fn set_font_size(&mut self, size: f32) {
         if size != self.font_size {
             self.font_size = size;

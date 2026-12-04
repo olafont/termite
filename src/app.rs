@@ -9,7 +9,7 @@ use egui::{Key, KeyboardShortcut, Modifiers, Rect, Sense};
 use crate::layout::{Direction, Node, PaneId};
 use crate::palette::{self, DoubleTap, Outcome, Palette};
 use crate::pane::Pane;
-use crate::theme::{Theme, dim};
+use crate::theme::{Choice, Theme, dim};
 use crate::session::{self, SavedNode, SavedTab, SavedWindow, Session};
 use crate::{commands, title_bar, window_bar};
 
@@ -26,6 +26,7 @@ const NEW_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key:
 const NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::CloseBracket);
 const PREVIOUS_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::OpenBracket);
 const TAB_KEYS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const FOCUS_KEYS: [Key; 4] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown];
 
 /// A tab: panes sharing the window's space.
@@ -44,6 +45,14 @@ enum Closing {
     Pane(PaneId),
     Tab(usize),
     Window,
+}
+
+/// The find bar (⌘F), searching the pane it was opened in.
+struct FindBar {
+    pane: PaneId,
+    query: String,
+    /// "No match", or why the search couldn't run.
+    status: Option<String>,
 }
 
 struct Question {
@@ -79,6 +88,55 @@ pub struct App {
     saved_at: Instant,
     /// The window's place, kept up to date to save it.
     window: Option<SavedWindow>,
+    /// The theme picked in the window bar (or the one macOS's appearance gave).
+    theme_choice: Choice,
+    /// Why the Custom theme's file couldn't be used, shown in the theme menu.
+    theme_error: Option<String>,
+    /// When the Custom theme's file was last read, to reread it when it changes.
+    custom_read: Option<std::time::SystemTime>,
+    /// Whether the window had the focus last frame (the Custom file is checked on coming back).
+    was_focused: bool,
+    /// TERMITE_SCRIPT asked for the theme menu to open.
+    open_theme_menu: bool,
+    /// The find bar, when open (⌘F).
+    find: Option<FindBar>,
+}
+
+/// The theme Termite starts with: the one picked last time, else Light or Dark as macOS is.
+pub fn starting_theme(ctx: &egui::Context) -> (Choice, Theme) {
+    let system = match ctx.system_theme() {
+        Some(egui::Theme::Dark) => Choice::Dark,
+        _ => Choice::Light,
+    };
+    let choice = session::load_settings().theme.unwrap_or(system);
+    let fallback = if system == Choice::Dark { Theme::DARK } else { Theme::LIGHT };
+    match theme_for(choice, &fallback) {
+        Ok(theme) => (choice, theme),
+        Err(error) => {
+            eprintln!("termite: {error}");
+            (system, fallback)
+        }
+    }
+}
+
+/// The colours of `choice`. Custom reads its file, first writing `current` there if there is
+/// none yet, to start from.
+fn theme_for(choice: Choice, current: &Theme) -> Result<Theme, String> {
+    match choice {
+        Choice::Light => Ok(Theme::LIGHT),
+        Choice::Dark => Ok(Theme::DARK),
+        Choice::Custom => {
+            let path = crate::theme::custom_path().ok_or("no home folder")?;
+            if !path.exists() {
+                current.write(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            Theme::read(&path)
+        }
+    }
+}
+
+fn custom_modified() -> Option<std::time::SystemTime> {
+    std::fs::metadata(crate::theme::custom_path()?).ok()?.modified().ok()
 }
 
 /// The name of a tab the user hasn't named.
@@ -157,7 +215,67 @@ impl App {
             dirty: false,
             saved_at: Instant::now(),
             window: None,
+            theme_choice: Choice::Light,
+            theme_error: None,
+            custom_read: None,
+            was_focused: true,
+            open_theme_menu: false,
+            find: None,
         }
+    }
+
+    /// Records which theme the app started with (see [`starting_theme`]).
+    pub fn with_theme_choice(mut self, choice: Choice) -> Self {
+        self.theme_choice = choice;
+        if choice == Choice::Custom {
+            self.custom_read = custom_modified();
+        }
+        self
+    }
+
+    // MARK: - Theme
+
+    /// Switches every pane to `choice`'s colours and remembers it for the next launch. If the
+    /// Custom file can't be read, the colours stay and the menu says why.
+    fn choose_theme(&mut self, choice: Choice) {
+        match theme_for(choice, &self.theme) {
+            Ok(theme) => {
+                self.theme_error = None;
+                self.theme_choice = choice;
+                if choice == Choice::Custom {
+                    self.custom_read = custom_modified();
+                }
+                for pane in self.panes.values_mut() {
+                    pane.set_theme(theme.clone());
+                }
+                self.theme = theme;
+                session::save_settings(&session::Settings { theme: Some(choice) });
+            }
+            Err(error) => {
+                self.custom_read = custom_modified(); // don't retry until the file changes again
+                self.theme_error = Some(error);
+            }
+        }
+    }
+
+    /// Opens the Custom theme's file in RustyText (or the default text editor), switching to
+    /// Custom first so that the changes show when the user comes back.
+    fn edit_custom_theme(&mut self) {
+        self.choose_theme(Choice::Custom);
+        let Some(path) = crate::theme::custom_path() else { return };
+        let opened = std::process::Command::new("open").arg("-a").arg("RustyText").arg(&path).status().is_ok_and(|s| s.success());
+        if !opened {
+            let _ = std::process::Command::new("open").arg("-t").arg(&path).status();
+        }
+    }
+
+    /// Coming back to the window: if the Custom file changed meanwhile, its new colours apply.
+    fn reload_custom_theme(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|input| input.focused);
+        if focused && !self.was_focused && self.theme_choice == Choice::Custom && custom_modified() != self.custom_read {
+            self.choose_theme(Choice::Custom);
+        }
+        self.was_focused = focused;
     }
 
     // MARK: - Saving the session
@@ -395,7 +513,7 @@ impl App {
         tab.tree.layout(area, &mut rects, &mut dividers, &mut Vec::new());
 
         let several = rects.len() > 1;
-        let keyboard = self.palette.is_none() && self.question.is_none() && self.renaming.is_none();
+        let keyboard = self.palette.is_none() && self.question.is_none() && self.renaming.is_none() && self.find.is_none();
         for &(id, rect) in &rects {
             let focused = id == tab.focused;
             let Some(pane) = self.panes.get_mut(&id) else { continue };
@@ -470,6 +588,69 @@ impl App {
         }
     }
 
+    /// While the find bar is open, it takes the keyboard: typing searches (from the bottom up),
+    /// Enter or ↑ goes to an older match, ⇧Enter or ↓ to a newer one, Esc closes. ⌘C copies
+    /// the match.
+    fn find_input(&mut self, ctx: &egui::Context) {
+        let Some(find) = &mut self.find else { return };
+        let focused = self.tabs[self.active].focused;
+        let Some(pane) = self.panes.get_mut(&find.pane).filter(|_| find.pane == focused) else {
+            self.find = None; // its pane closed or lost the focus
+            return;
+        };
+        let events = ctx.input_mut(|input| {
+            let (taken, rest) = std::mem::take(&mut input.events).into_iter().partition(|event| {
+                matches!(event, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy)
+            });
+            input.events = rest;
+            taken
+        });
+        let mut search = None; // (older, again)
+        let mut close = false;
+        for event in events {
+            match event {
+                egui::Event::Text(text) | egui::Event::Paste(text) => {
+                    find.query.push_str(&text.replace(['\n', '\r'], " "));
+                    search = Some((true, false));
+                }
+                egui::Event::Copy => {
+                    if let Some(text) = pane.selected_text() {
+                        ctx.copy_text(text);
+                    }
+                }
+                egui::Event::Key { key, pressed: true, modifiers, .. } => match key {
+                    Key::Escape => close = true,
+                    Key::Backspace if modifiers.command || modifiers.alt => {
+                        find.query.clear();
+                        search = Some((true, false));
+                    }
+                    Key::Backspace => {
+                        find.query.pop();
+                        search = Some((true, false));
+                    }
+                    Key::Enter => search = Some((!modifiers.shift, true)),
+                    Key::ArrowUp => search = Some((true, true)),
+                    Key::ArrowDown => search = Some((false, true)),
+                    // ⌘G and ⇧⌘G, as in other Mac apps.
+                    Key::G if modifiers.command => search = Some((modifiers.shift, true)),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if let Some((older, again)) = search {
+            find.status = match pane.find(&find.query, older, again) {
+                Ok(true) => None,
+                Ok(false) => Some(format!("No match for “{}”", find.query)),
+                Err(error) => Some(error),
+            };
+        }
+        if close {
+            pane.end_find();
+            self.find = None;
+        }
+    }
+
     /// Opens the command list on a double ⌘ press, and while it is open, gives it the keyboard.
     fn command_list_input(&mut self, ctx: &egui::Context) {
         let (events, time) = ctx.input(|input| (input.events.clone(), input.time));
@@ -479,7 +660,7 @@ impl App {
                 eprintln!("{time:.3} {event:?}");
             }
         }
-        if self.double_tap.update(&events, time) && self.question.is_none() && self.renaming.is_none() {
+        if self.double_tap.update(&events, time) && self.question.is_none() && self.renaming.is_none() && self.find.is_none() {
             self.palette = if self.palette.is_some() { None } else { Some(Palette::default()) };
         }
         let Some(palette) = &mut self.palette else { return };
@@ -518,6 +699,7 @@ impl App {
             tab: Option<usize>,
             step: i32,
             focus: Option<Key>,
+            find: bool,
         }
         let mut asked = Asked::default();
         let size = self.font_size;
@@ -541,6 +723,7 @@ impl App {
                 asked.split = Some(Direction::Right);
             }
             asked.close = input.consume_shortcut(&CLOSE_PANE);
+            asked.find = input.consume_shortcut(&FIND);
             asked.new_tab = input.consume_shortcut(&NEW_TAB);
             if input.consume_shortcut(&NEXT_TAB) {
                 asked.step = 1;
@@ -566,6 +749,10 @@ impl App {
         if asked.new_tab {
             self.new_tab(ctx);
         }
+        if asked.find {
+            self.palette = None;
+            self.find = Some(FindBar { pane: self.focused(), query: String::new(), status: None });
+        }
         if asked.step != 0 {
             let count = self.tabs.len() as i32;
             self.select_tab(((self.active as i32 + asked.step).rem_euclid(count)) as usize);
@@ -580,7 +767,8 @@ impl App {
     }
 
     /// TERMITE_SCRIPT: `t` new tab, `r` / `b` split right / below, `w` close the focused pane,
-    /// `e` edit the tab's name, `1`–`9` select a tab. Run once, a second after launch (once the shells are up).
+    /// `e` edit the tab's name, `1`–`9` select a tab, `L` / `D` / `C` a theme, `m` open the theme
+    /// menu, `f` open the find bar (searching `TERMITE_FIND`). Run once, a second after launch (once the shells are up).
     fn run_script(&mut self, ctx: &egui::Context) {
         if self.script.is_none() {
             return;
@@ -600,6 +788,21 @@ impl App {
                     self.renaming = Some(window_bar::Rename { index: self.active, text, started: false });
                 }
                 '1'..='9' => self.select_tab(c as usize - '1' as usize),
+                'L' => self.choose_theme(Choice::Light),
+                'D' => self.choose_theme(Choice::Dark),
+                'C' => self.choose_theme(Choice::Custom),
+                'm' => self.open_theme_menu = true,
+                'f' => {
+                    // TERMITE_FIND=query: what to search for.
+                    let query = std::env::var("TERMITE_FIND").unwrap_or_default();
+                    let pane = self.focused();
+                    let status = match self.panes.get_mut(&pane).map(|p| p.find(&query, true, false)) {
+                        Some(Ok(false)) => Some(format!("No match for “{query}”")),
+                        Some(Err(error)) => Some(error),
+                        _ => None,
+                    };
+                    self.find = Some(FindBar { pane, query, status });
+                }
                 _ => {}
             }
         }
@@ -653,8 +856,10 @@ impl eframe::App for App {
             pane.handle_events(&ctx);
         }
         self.close_exited_panes();
+        self.reload_custom_theme(&ctx);
         self.run_script(&ctx);
         self.question_input(&ctx);
+        self.find_input(&ctx);
         self.shortcuts(&ctx);
         self.command_list_input(&ctx);
         if self.closing_window {
@@ -670,7 +875,14 @@ impl eframe::App for App {
         };
         if title_bar::integrated() {
             let titles = self.tab_titles();
-            let response = window_bar::show(ui, bar, &titles, self.active, self.renaming.as_mut());
+            let menu = window_bar::ThemeMenu { current: self.theme_choice, error: self.theme_error.as_deref(), open: std::mem::take(&mut self.open_theme_menu) };
+            let response = window_bar::show(ui, bar, &titles, self.active, self.renaming.as_mut(), menu);
+            if let Some(choice) = response.theme {
+                self.choose_theme(choice);
+            }
+            if response.edit_custom {
+                self.edit_custom_theme();
+            }
             if let Some(index) = response.rename {
                 self.select_tab(index);
                 self.renaming = Some(window_bar::Rename { index, text: titles[index].clone(), started: false });
@@ -719,6 +931,10 @@ impl eframe::App for App {
             && let Some(rect) = self.focused_rect()
         {
             palette.paint(ui.painter(), rect, &self.theme, self.font_size, cell);
+        } else if let Some(find) = &self.find
+            && let Some(rect) = self.focused_rect()
+        {
+            palette::paint_find(ui.painter(), rect, &self.theme, self.font_size, cell, &find.query, find.status.as_deref());
         }
 
         // The window's title (Mission Control, the Window menu) follows the focused pane.

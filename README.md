@@ -21,7 +21,15 @@ Its goals, in order: **speed**, **simplicity**, **a clean interface**.
   folder.
 - **No lost work by accident**: closing a pane, tab or window where a program is still running
   (vim, ssh, a build…) asks first. A shell waiting at its prompt closes without asking.
-- **Light and dark themes**, chosen to match macOS when Termite starts.
+- **Light, Dark and Custom themes**, from the theme button in the window bar. Until you pick
+  one, Termite follows macOS's appearance when it starts.
+- **Select and copy**: drag to select, double-click for a word, triple-click for a line, ⌘C
+  to copy.
+- **Find** (⌘F) through the screen and the scrollback.
+- **Links**: hold ⌘ to underline the web address under the pointer, ⌘-click to open it. Links
+  that programs write with OSC 8 work too.
+- **The mouse in programs** that ask for it (vim, htop, tmux, less with mouse support): clicks,
+  drags and the wheel go to the program. Hold ⇧ to select text instead.
 - **A full xterm-style terminal** (the [alacritty_terminal](https://crates.io/crates/alacritty_terminal)
   engine): 256 colours and true colour, bold and italic, the alternate screen for full-screen
   programs, bracketed paste, window titles, wide characters (CJK, emoji).
@@ -46,9 +54,12 @@ You need macOS and a recent Rust (edition 2024, so Rust 1.85 or later).
 ```sh
 git clone https://github.com/olafont/termite.git
 cd termite
-cargo build --release
-./target/release/termite
+scripts/bundle.sh --install     # builds Termite.app and copies it to /Applications
 ```
+
+Without `--install`, the app is left in `target/Termite.app`. It is signed with your Developer
+ID certificate if one is in your keychain, otherwise ad hoc (it then opens only on this Mac).
+To run it without making the app: `cargo run --release`.
 
 To run a command instead of your login shell:
 
@@ -66,6 +77,9 @@ A window started with `-e` doesn't load or save the session.
 | ⌘D | New pane to the right |
 | ⇧⌘D | New pane below |
 | ⌘W | Close the pane (the tab closes with its last pane) |
+| ⌘C | Copy the selection |
+| ⌘V | Paste |
+| ⌘F | Find; then Enter or ↑ for an older match, ⇧Enter or ↓ for a newer one, Esc to close |
 | ⌘⌥ ← → ↑ ↓ | Move to the pane in that direction |
 | ⌘1 … ⌘8 | Go to that tab; ⌘9 goes to the last tab |
 | ⇧⌘[ and ⇧⌘] | Previous and next tab |
@@ -73,7 +87,8 @@ A window started with `-e` doesn't load or save the session.
 | ⌘+ / ⌘− / ⌘0 | Bigger text, smaller text, normal size |
 | ⌘⌥P | Show or hide the frame-time overlay |
 
-With the mouse: click **+** for a new tab, the two icons at the right of the bar for a new pane
+With the mouse: drag to select (double-click a word, triple-click a line; hold ⇧ in programs
+that use the mouse), ⌘-click a link to open it, click **+** for a new tab, the two icons at the right of the bar for a new pane
 to the right or below, a tab's **×** (or a middle click) to close it, and double-click a tab to
 rename it (Enter keeps the name, Esc cancels).
 
@@ -89,6 +104,19 @@ focused pane's shell.
 
 To add a command, add an entry to `COMMANDS` in `src/commands.rs`.
 
+## Themes
+
+The theme button (the half-filled circle at the right of the window bar) opens a menu with
+**Light**, **Dark** and **Custom**. The choice applies to every pane at once and is kept in
+`~/Library/Application Support/Termite/settings.json`.
+
+**Edit custom colours…** opens the Custom theme's file, `custom-theme.json` in the same folder,
+in RustyText (or your default text editor). The first time, it starts as a copy of the theme you
+were using. Colours are written `#rrggbb`: `foreground`, `background`, `cursor`, and `ansi`, the
+16 terminal colours (black, red, green, yellow, blue, magenta, cyan, white, then the bright
+versions in the same order). Save the file and come back to Termite: the new colours apply. If
+the file has a mistake, the theme menu says what it is.
+
 ## The saved session
 
 The session is kept in `~/Library/Application Support/Termite/session.json`. It is saved when
@@ -100,12 +128,9 @@ in its folder.
 
 ## Not there yet
 
-- Selecting text with the mouse and copying it
-- Mouse reporting to programs (clicking in vim or htop)
-- Find in the scrollback
-- Clickable links
-- The Custom theme, and settings
-- An app bundle (`Termite.app`)
+- Highlighting every match of a search at once (only the current one is shown)
+- Notarization of the app, for other Macs
+- Settings beyond the theme (font, font size at launch)
 
 `PLAN.md` has the full plan, the design decisions and the measurements.
 
@@ -115,6 +140,7 @@ in its folder.
 cargo test                                  # unit tests
 cargo clippy --all-targets                  # lints
 cargo run --release --example bench         # parser speed, alacritty_terminal vs vt100
+scripts/render-icon.sh                      # assets/icon.svg -> icon.png (needs Google Chrome)
 ```
 
 Environment variables for testing and screenshots:
@@ -124,7 +150,9 @@ Environment variables for testing and screenshots:
 | `TERMITE_STATS=1` | Starts with the frame-time overlay, and prints it to stderr |
 | `TERMITE_WINDOW=900x560` | Starting window size, in points |
 | `TERMITE_SESSION=path` | Uses another session file |
-| `TERMITE_SCRIPT=trb` | Runs actions a second after launch: `t` new tab, `r` / `b` split right / below, `w` close the pane, `e` rename the tab, `1`–`9` go to a tab |
+| `TERMITE_SETTINGS=path` | Uses another settings file (the Custom theme file goes next to it) |
+| `TERMITE_SCRIPT=trb` | Runs actions a second after launch: `t` new tab, `r` / `b` split right / below, `w` close the pane, `e` rename the tab, `1`–`9` go to a tab, `L` / `D` / `C` pick a theme, `m` open the theme menu, `f` open the find bar |
+| `TERMITE_FIND=query` | What `f` in `TERMITE_SCRIPT` searches for |
 | `TERMITE_LIST=query` | Opens the command list at launch, with `query` typed |
 | `TERMITE_TRACE_KEYS=1` | Prints keyboard events to stderr |
 

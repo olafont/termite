@@ -38,14 +38,50 @@ pub enum SavedNode {
     Split { direction: Direction, ratio: f32, first: Box<SavedNode>, second: Box<SavedNode> },
 }
 
+/// Termite's own folder: `~/Library/Application Support/Termite`.
+pub fn folder() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Termite"))
+}
+
 /// Where the session is kept: `TERMITE_SESSION` if set (for tests and screenshots), else
-/// `~/Library/Application Support/Termite/session.json`.
+/// `session.json` in Termite's folder.
 pub fn path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("TERMITE_SESSION") {
         return Some(path.into());
     }
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    Some(home.join("Library/Application Support/Termite/session.json"))
+    Some(folder()?.join("session.json"))
+}
+
+/// What the user chose that isn't about one window: kept when the session is forgotten.
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq)]
+pub struct Settings {
+    /// None: follow macOS's appearance when Termite starts.
+    pub theme: Option<crate::theme::Choice>,
+}
+
+/// `TERMITE_SETTINGS` if set, else `settings.json` in Termite's folder.
+pub fn settings_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TERMITE_SETTINGS") {
+        return Some(path.into());
+    }
+    Some(folder()?.join("settings.json"))
+}
+
+pub fn load_settings() -> Settings {
+    settings_path().and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+pub fn save_settings(settings: &Settings) {
+    let Some(path) = settings_path() else { return };
+    let write = || -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(settings)?)
+    };
+    if let Err(error) = write() {
+        eprintln!("termite: couldn't save the settings to {}: {error}", path.display());
+    }
 }
 
 pub fn load() -> Option<Session> {

@@ -5,6 +5,7 @@
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::theme::Choice;
 use crate::{fonts, title_bar};
 
 pub const NAVY: Color32 = Color32::from_rgb(0x1b, 0x24, 0x33);
@@ -15,8 +16,8 @@ const ICON: Color32 = Color32::from_rgb(0xd5, 0xdb, 0xe4);
 const TAB_HEIGHT: f32 = 24.0;
 const TAB_MAX_WIDTH: f32 = 200.0;
 const TAB_MIN_WIDTH: f32 = 70.0;
-/// Room kept at the right for the two new-pane buttons.
-const RIGHT_BUTTONS: f32 = 80.0;
+/// Room kept at the right for the theme button and the two new-pane buttons.
+const RIGHT_BUTTONS: f32 = 118.0;
 
 /// What the user did in the bar this frame.
 #[derive(Default)]
@@ -32,6 +33,18 @@ pub struct BarResponse {
     pub rename: Option<usize>,
     /// The name being edited is done with: kept (true, Enter or a click elsewhere) or not (Esc).
     pub rename_done: Option<bool>,
+    /// A theme was picked in the theme menu.
+    pub theme: Option<Choice>,
+    /// "Edit custom colours…" was picked.
+    pub edit_custom: bool,
+}
+
+/// What the theme menu shows: the current choice, and the Custom file's error if it has one.
+pub struct ThemeMenu<'a> {
+    pub current: Choice,
+    pub error: Option<&'a str>,
+    /// Open the menu now, without a click (for screenshots).
+    pub open: bool,
 }
 
 /// A tab name being edited.
@@ -45,7 +58,7 @@ pub struct Rename {
 
 /// Draws the bar in `bar` with one tab per title, `active` being the one shown, and the field
 /// for a tab's new name when one is being edited.
-pub fn show(ui: &mut Ui, bar: Rect, titles: &[String], active: usize, mut renaming: Option<&mut Rename>) -> BarResponse {
+pub fn show(ui: &mut Ui, bar: Rect, titles: &[String], active: usize, mut renaming: Option<&mut Rename>, theme: ThemeMenu) -> BarResponse {
     let mut response = BarResponse::default();
     ui.painter().rect_filled(bar, 0.0, NAVY);
     title_bar::show(ui, bar, ui.make_persistent_id("window-bar"), |ui| {
@@ -76,6 +89,10 @@ pub fn show(ui: &mut Ui, bar: Rect, titles: &[String], active: usize, mut renami
             ui.add_space(2.0);
             let (rect, _) = ui.allocate_exact_size(vec2(28.0, 24.0), Sense::hover());
             response.new_pane_below = icon_button(ui, rect, "split-below", "New pane below (⇧⌘D)", split_below_icon).clicked();
+            ui.add_space(6.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 24.0), Sense::hover());
+            let button = icon_button(ui, rect, "theme", "Theme", theme_icon);
+            theme_menu(&button, &theme, &mut response);
         });
     });
     response
@@ -192,6 +209,43 @@ fn split_below_icon(painter: &egui::Painter, rect: Rect) {
     painter.rect_stroke(frame, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
     let y = frame.center().y;
     painter.line_segment([pos2(frame.left(), y), pos2(frame.right(), y)], stroke);
+}
+
+/// The theme menu, opened by clicking the theme button: Light, Dark, Custom, and a way to
+/// edit the Custom colours.
+fn theme_menu(button: &egui::Response, theme: &ThemeMenu, response: &mut BarResponse) {
+    if theme.open {
+        egui::Popup::open_id(&button.ctx, egui::Popup::default_response_id(button));
+    }
+    egui::Popup::menu(button).gap(6.0).show(|ui| {
+        ui.set_min_width(170.0);
+        ui.style_mut().override_font_id = Some(fonts::sans(12.0, false));
+        for choice in Choice::ALL {
+            if ui.selectable_label(choice == theme.current, choice.label()).clicked() {
+                response.theme = Some(choice);
+            }
+        }
+        ui.separator();
+        if ui.button("Edit custom colours…").on_hover_text("Opens the Custom theme's file in RustyText").clicked() {
+            response.edit_custom = true;
+        }
+        if let Some(error) = theme.error {
+            ui.separator();
+            ui.label(RichText::new(error).size(11.0).color(Color32::from_rgb(0xf0, 0x7f, 0x88)));
+        }
+    });
+}
+
+/// A circle, half filled: light and dark.
+fn theme_icon(painter: &egui::Painter, rect: Rect) {
+    let center = rect.center();
+    let radius = 7.0;
+    let stroke = Stroke::new(1.3, ICON);
+    // The right half, filled.
+    let half: Vec<egui::Pos2> =
+        (0..=16).map(|i| std::f32::consts::PI * (i as f32 / 16.0 - 0.5)).map(|a| center + vec2(a.cos(), a.sin()) * radius).collect();
+    painter.add(egui::Shape::convex_polygon(half, ICON, Stroke::NONE));
+    painter.circle_stroke(center, radius, stroke);
 }
 
 fn plus_icon(painter: &egui::Painter, rect: Rect) {

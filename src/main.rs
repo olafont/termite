@@ -8,6 +8,7 @@ mod commands;
 mod fonts;
 mod keys;
 mod layout;
+mod mouse;
 mod palette;
 mod pane;
 mod process;
@@ -18,7 +19,6 @@ mod title_bar;
 mod window_bar;
 
 use pane::Pane;
-use theme::Theme;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,6 +43,10 @@ fn main() -> eframe::Result {
         size
     };
     let mut viewport = egui::ViewportBuilder::default().with_title("Termite").with_inner_size(size).with_min_inner_size([300.0, 160.0]);
+    // The rusted > in the Dock (and the window, where macOS shows one).
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     if let Some([x, y]) = window.and_then(|w| w.position) {
         viewport = viewport.with_position([x, y]);
     }
@@ -55,18 +59,15 @@ fn main() -> eframe::Result {
             fonts::install(ctx);
             // Tooltips are the only egui widgets left: dark pills with light text.
             ctx.set_visuals(egui::Visuals::dark());
-            let theme = match ctx.system_theme() {
-                Some(egui::Theme::Dark) => Theme::DARK,
-                _ => Theme::LIGHT,
-            };
+            let (choice, theme) = app::starting_theme(ctx);
             if let Some(app) = saved.as_ref().and_then(|saved| app::App::restore(ctx, saved, theme.clone())) {
-                return Ok(Box::new(app));
+                return Ok(Box::new(app.with_theme_choice(choice)));
             }
             let persist = command.is_none();
             // A new shell starts in ~; a command given with -e runs where Termite was started.
             let cwd = if persist { app::home() } else { None };
             let pane = Pane::spawn(ctx, command, cwd, theme.clone(), app::DEFAULT_FONT_SIZE)?;
-            Ok(Box::new(app::App::new(pane, theme, persist)))
+            Ok(Box::new(app::App::new(pane, theme, persist).with_theme_choice(choice)))
         }),
     )
 }
