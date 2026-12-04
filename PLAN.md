@@ -203,7 +203,7 @@ goes back to "untitled"). The name is only a label, unrelated to the shell's fol
 The session (tabs, names, splits and their ratios, each pane's folder, the active tab, the
 window's size and place) is saved in `~/Library/Application Support/Termite/session.json` when
 something changes, every 30 s while in use, and on quit; the next launch restores it with new
-shells in those folders. Closing the last tab forgets it; `termite -e` neither loads nor saves
+shells in those folders. Closing the last tab sets the session aside (`session-previous.json`); `termite -e` neither loads nor saves
 it; `TERMITE_SESSION=path` uses another file.
 `TERMITE_SCRIPT=ttr` runs actions a second after launch (t tab, r/b split, w close, e rename,
 1–9 select), for screenshots.
@@ -223,3 +223,19 @@ selection. ⌘-hover underlines a link (OSC 8, else a URL in the row's text), �
 `scripts/bundle.sh [--install]` builds and signs `Termite.app` with the rusted-> icon
 (`assets/icon.svg`, rendered by `scripts/render-icon.sh`). Shells get `LANG=en_US.UTF-8` when
 Termite has no locale (opened from the Finder).
+
+**Sessions kept, logs, review (2026-12-04).** Closing the last tab sets the session aside as
+`session-previous.json` instead of deleting it; an unreadable session goes to
+`session-unreadable.json` rather than being overwritten. `~/Library/Logs/Termite/termite.log`
+records launches, restores, closes, quits and signals; panics write `crash-<date>.log`. Termite
+drops inherited `CLAUDE…` variables. Default font size 17 pt.
+Window widgets no longer take the keyboard focus: Tab moved egui's focus to a tab's ×, and the
+next Enter or Space "clicked" it, closing or switching tabs while typing.
+A security pass (`SECURITY.md`): ⌘-click opened any link with `open`, so an OSC 8 link could
+launch an app or a script; now only http(s), ftp and mailto open, and `file://` reveals in the
+Finder. `cargo audit`: no vulnerabilities, 4 unmaintained crates (ttf-parser, zbus*).
+A code review fixed: a crash when the last tab closed with the find bar open; a pending "Close
+this tab?" closing another tab if tabs changed meanwhile (it now names the tab by a pane); a
+reported mouse button left held when ⇧ changed mid-click; typing in a tab's name going to the
+find bar; ⌘⌥-arrows focusing a pane that just closed; "find again" starting from a stale place
+after new output; a restored pane whose folder is gone starting in / (now ~).

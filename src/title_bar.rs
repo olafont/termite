@@ -43,7 +43,7 @@ pub fn show<R>(ui: &mut Ui, bar: Rect, id: Id, contents: impl FnOnce(&mut Ui) ->
 /// The bar's background: a press-and-drag on empty space moves the window, a double-click zooms.
 fn drag_area(ui: &Ui, rect: Rect, id: Id) {
     let ctx = ui.ctx();
-    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
     // egui hands a drag that starts on a click-only button to the drag-sensing background
     // below it, so remember whether the press itself landed on bare background.
     if ctx.input(|i| i.pointer.any_pressed()) {

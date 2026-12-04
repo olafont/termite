@@ -112,6 +112,61 @@ pub fn link_at(text: &[char], at: usize) -> Option<std::ops::Range<usize>> {
     None
 }
 
+/// What ⌘-clicking a link does. Links come from whatever runs in the terminal (a program can
+/// tag any text with any address, OSC 8), so only harmless kinds are opened.
+#[derive(Debug, PartialEq)]
+pub enum Open {
+    /// A web page, a mail, an FTP site: opened by the default app for it.
+    Url(String),
+    /// A local file: shown in the Finder, never opened (it could be an app or a script).
+    Reveal(std::path::PathBuf),
+}
+
+/// How to open `link`, or None if it is not a kind Termite opens.
+pub fn to_open(link: &str) -> Option<Open> {
+    if link.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let lower = link.to_ascii_lowercase();
+    for scheme in ["https://", "http://", "ftp://", "mailto:"] {
+        if lower.starts_with(scheme) && link.len() > scheme.len() {
+            return Some(Open::Url(link.to_owned()));
+        }
+    }
+    if lower.starts_with("file://") {
+        // file:///path or file://localhost/path; another host isn't this Mac.
+        let rest = &link["file://".len()..];
+        let path = if rest.starts_with('/') {
+            rest
+        } else if rest.to_ascii_lowercase().starts_with("localhost/") {
+            &rest["localhost".len()..]
+        } else {
+            return None;
+        };
+        return Some(Open::Reveal(percent_decode(path)?.into()));
+    }
+    None
+}
+
+/// `%20` and the like back to the bytes they stand for.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (!decoded.contains('\0')).then_some(decoded)
+}
+
 fn ends_link(c: char) -> bool {
     c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '{' | '}' | '|' | '\\' | '^') || c == '\0'
 }
@@ -144,5 +199,17 @@ mod tests {
         assert_eq!(text[second].iter().collect::<String>(), "http://x.org");
         assert!(link_at(&text, 1).is_none());
         assert!(link_at(&"https:// alone".chars().collect::<Vec<_>>(), 2).is_none());
+    }
+
+    #[test]
+    fn opens_only_harmless_links() {
+        assert_eq!(to_open("https://example.com/a"), Some(Open::Url("https://example.com/a".into())));
+        assert_eq!(to_open("MAILTO:me@example.com"), Some(Open::Url("MAILTO:me@example.com".into())));
+        assert_eq!(to_open("file:///Users/me/My%20Notes.txt"), Some(Open::Reveal("/Users/me/My Notes.txt".into())));
+        assert_eq!(to_open("file://localhost/tmp/x"), Some(Open::Reveal("/tmp/x".into())));
+        // Apps, scripts and other schemes are not opened, nor things `open` reads as options.
+        for link in ["-a Calculator", "/System/Applications/Calculator.app", "x-apple.systempreferences:", "javascript:alert(1)", "file://evil.example/share", "https://", "https://a b", "https://a\x1b", "file:///tmp/%00x", "file:///tmp/%zz"] {
+            assert_eq!(to_open(link), None, "{link}");
+        }
     }
 }

@@ -135,9 +135,9 @@ fn rename_field(ui: &mut Ui, rect: Rect, rename: &mut Rename) -> Option<bool> {
 /// One tab: its title, cut with … when too long, and a × (always on the active tab, on hover
 /// on the others).
 fn tab(ui: &mut Ui, rect: Rect, title: &str, active: bool, index: usize) -> TabClick {
-    let response = ui.interact(rect, ui.make_persistent_id(("tab", index)), Sense::click());
+    let response = ui.interact(rect, ui.make_persistent_id(("tab", index)), Sense::CLICK);
     let close_rect = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(16.0, 16.0));
-    let close = ui.interact(close_rect, ui.make_persistent_id(("tab-close", index)), Sense::click());
+    let close = ui.interact(close_rect, ui.make_persistent_id(("tab-close", index)), Sense::CLICK);
     let hovered = response.hovered() || close.hovered();
 
     let fill = if active {
@@ -184,7 +184,7 @@ fn tab(ui: &mut Ui, rect: Rect, title: &str, active: bool, index: usize) -> TabC
 
 /// A borderless button showing `icon`, with a light pill behind it on hover.
 fn icon_button(ui: &mut Ui, rect: Rect, id: &str, tooltip: &str, icon: fn(&egui::Painter, Rect)) -> egui::Response {
-    let response = ui.interact(rect, ui.make_persistent_id(("bar-button", id)), Sense::click());
+    let response = ui.interact(rect, ui.make_persistent_id(("bar-button", id)), Sense::CLICK);
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(28));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

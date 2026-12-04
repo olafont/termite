@@ -43,7 +43,9 @@ struct Tab {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Closing {
     Pane(PaneId),
-    Tab(usize),
+    /// The tab that holds this pane: a pane, unlike an index, still names the same tab
+    /// if other tabs open or close while the question is shown.
+    Tab(PaneId),
     Window,
 }
 
@@ -183,7 +185,8 @@ impl App {
     fn build(&mut self, ctx: &egui::Context, saved: &SavedNode, ids: &mut Vec<PaneId>) -> Option<Node> {
         Some(match saved {
             SavedNode::Pane { cwd } => {
-                let id = self.spawn_in(ctx, cwd.clone().filter(|cwd| cwd.is_dir()))?;
+                // A folder that is gone gives ~, as a new pane would.
+                let id = self.spawn_in(ctx, cwd.clone().filter(|cwd| cwd.is_dir()).or_else(home))?;
                 ids.push(id);
                 Node::Pane(id)
             }
@@ -398,11 +401,16 @@ impl App {
         }
     }
 
+    /// The index of the tab that holds `pane`.
+    fn tab_holding(&self, pane: PaneId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.tree.panes().contains(&pane))
+    }
+
     /// Closes `closing`, or asks first if a program still runs there.
     fn request_close(&mut self, closing: Closing) {
         let panes: Vec<PaneId> = match closing {
             Closing::Pane(id) => vec![id],
-            Closing::Tab(index) => self.tabs.get(index).map(|tab| tab.tree.panes()).unwrap_or_default(),
+            Closing::Tab(pane) => self.tab_holding(pane).map(|index| self.tabs[index].tree.panes()).unwrap_or_default(),
             Closing::Window => self.panes.keys().copied().collect(),
         };
         let running: Vec<String> = panes.iter().filter_map(|id| self.panes.get(id)?.running_program()).collect();
@@ -435,7 +443,7 @@ impl App {
                 let Some(index) = self.tabs.iter().position(|tab| tab.tree.panes().contains(&id)) else { return };
                 let tab = &mut self.tabs[index];
                 if !tab.tree.remove(id) {
-                    self.close(Closing::Tab(index)); // its last pane
+                    self.close(Closing::Tab(id)); // its last pane
                     return;
                 }
                 self.panes.remove(&id);
@@ -458,11 +466,10 @@ impl App {
                     }
                 }
             }
-            Closing::Tab(index) => {
-                if index >= self.tabs.len() {
-                    return;
-                }
+            Closing::Tab(pane) => {
+                let Some(index) = self.tab_holding(pane) else { return };
                 let tab = self.tabs.remove(index);
+                let panes = tab.tree.panes();
                 if self.tabs.is_empty() {
                     // Closed down to nothing: the next launch starts afresh, but the session is
                     // kept aside in case this wasn't meant.
@@ -474,11 +481,14 @@ impl App {
                             kept.map_or("(nothing)".to_owned(), |path| path.display().to_string())
                         ));
                     }
+                }
+                // After the save above, which reads the panes' folders.
+                for id in panes {
+                    self.panes.remove(&id);
+                }
+                if self.tabs.is_empty() {
                     self.closing_window = true;
                     return;
-                }
-                for id in tab.tree.panes() {
-                    self.panes.remove(&id);
                 }
                 if self.active > index || self.active >= self.tabs.len() {
                     self.active = self.active.saturating_sub(1);
@@ -518,7 +528,7 @@ impl App {
         let target = tab
             .rects
             .iter()
-            .filter(|(id, rect)| *id != tab.focused && ahead(rect))
+            .filter(|(id, rect)| *id != tab.focused && ahead(rect) && self.panes.contains_key(id))
             .min_by(|a, b| a.1.distance_to_pos(from.center()).total_cmp(&b.1.distance_to_pos(from.center())))
             .map(|(id, _)| *id);
         if let Some(id) = target {
@@ -558,7 +568,7 @@ impl App {
             ui.painter().rect_filled(divider.line, 0.0, line);
             // A wider strip than the line itself is easier to grab.
             let grip = divider.line.expand(3.0);
-            let response = ui.interact(grip, ui.make_persistent_id(("divider", &divider.path)), Sense::drag());
+            let response = ui.interact(grip, ui.make_persistent_id(("divider", &divider.path)), Sense::DRAG);
             if response.hovered() || response.dragged() {
                 ui.ctx().set_cursor_icon(match divider.direction {
                     Direction::Right => egui::CursorIcon::ResizeHorizontal,
@@ -884,15 +894,44 @@ impl eframe::App for App {
         for pane in self.panes.values_mut() {
             pane.handle_events(&ctx);
         }
+        // The keyboard belongs to the terminal: no widget of the window keeps egui's keyboard
+        // focus (else Tab, for completion, moves it to a tab, and Space or Enter clicks that
+        // tab). The tab-name field is the one exception, while it is open.
+        if self.renaming.is_none()
+            && let Some(id) = ctx.memory(|memory| memory.focused())
+        {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
+        }
+        // Each step can close the last tab: stop there, as nothing is left to work on.
+        let closed = |app: &mut Self| {
+            let closed = app.closing_window || app.tabs.is_empty();
+            if closed {
+                app.find = None;
+                app.palette = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            closed
+        };
         self.close_exited_panes();
+        if closed(self) {
+            return;
+        }
         self.reload_custom_theme(&ctx);
         self.run_script(&ctx);
+        if closed(self) {
+            return;
+        }
         self.question_input(&ctx);
-        self.find_input(&ctx);
+        if closed(self) {
+            return;
+        }
+        // While a tab is being renamed, the keyboard goes to its name, not to the find bar.
+        if self.renaming.is_none() {
+            self.find_input(&ctx);
+        }
         self.shortcuts(&ctx);
         self.command_list_input(&ctx);
-        if self.closing_window {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        if closed(self) {
             return;
         }
 
@@ -939,8 +978,8 @@ impl eframe::App for App {
             if let Some(index) = response.select {
                 self.select_tab(index);
             }
-            if let Some(index) = response.close {
-                self.request_close(Closing::Tab(index));
+            if let Some(tab) = response.close.and_then(|index| self.tabs.get(index)) {
+                self.request_close(Closing::Tab(tab.focused));
             }
             if self.closing_window {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

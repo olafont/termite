@@ -27,7 +27,9 @@ Its goals, in order: **speed**, **simplicity**, **a clean interface**.
   to copy.
 - **Find** (⌘F) through the screen and the scrollback.
 - **Links**: hold ⌘ to underline the web address under the pointer, ⌘-click to open it. Links
-  that programs write with OSC 8 work too.
+  that programs write with OSC 8 work too. Only web, mail and FTP links open; a `file://` link
+  shows the file in the Finder instead of opening it, and other kinds do nothing (see
+  [SECURITY.md](SECURITY.md)).
 - **The mouse in programs** that ask for it (vim, htop, tmux, less with mouse support): clicks,
   drags and the wheel go to the program. Hold ⇧ to select text instead.
 - **A full xterm-style terminal** (the [alacritty_terminal](https://crates.io/crates/alacritty_terminal)
@@ -127,7 +129,7 @@ session isn't lost, though: it is kept as `session-previous.json`, and renaming 
 `session-unreadable.json`.
 
 Programs that were running and what was on screen are not restored: each pane gets a new shell
-in its folder.
+in its folder, or in ~ if that folder no longer exists.
 
 ## When something goes wrong
 
@@ -135,6 +137,12 @@ in its folder.
 the reason (the last tab closed, a shell ended, the close button, a signal…). If Termite
 crashes, it writes `crash-<date>.log` in the same folder: what went wrong, where in the code,
 and the backtrace. Please attach both to a bug report.
+
+## Security
+
+What programs running in Termite can make it do (set the title, write to the clipboard, show
+links), which links open, how pasting is protected, and which files Termite writes:
+[SECURITY.md](SECURITY.md).
 
 ## Not there yet
 

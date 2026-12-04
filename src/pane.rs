@@ -209,7 +209,7 @@ impl Pane {
         // Start the grid on a whole pixel so glyphs stay sharp.
         let snap = |v: f32| (v * pixels_per_point).round() / pixels_per_point;
         let origin = egui::pos2(snap(inner.min.x), snap(inner.min.y));
-        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
         let hovered = response.contains_pointer();
         let pressed = hovered && ui.input(|input| input.pointer.any_pressed());
         // Mouse events must not be lost (a release would leave a selection or a program's
@@ -310,23 +310,36 @@ impl Pane {
                     let hit = grid.hit(pos);
                     if pressed && button == PointerButton::Primary && modifiers.command {
                         if let Some((_, _, url)) = link_at(term, hit) {
-                            let _ = std::process::Command::new("open").arg(url).spawn();
+                            let _ = match mouse::to_open(&url) {
+                                Some(mouse::Open::Url(url)) => std::process::Command::new("open").arg(url).spawn(),
+                                Some(mouse::Open::Reveal(path)) => std::process::Command::new("open").arg("-R").arg(path).spawn(),
+                                None => continue,
+                            };
                         }
                         continue;
                     }
-                    if report {
-                        let code = match button {
-                            PointerButton::Primary => mouse::LEFT,
-                            PointerButton::Middle => mouse::MIDDLE,
-                            PointerButton::Secondary => mouse::RIGHT,
-                            _ => continue,
-                        };
-                        if pressed {
-                            self.mouse.reported_button = Some(code);
-                        } else if self.mouse.reported_button.take().is_none() {
-                            continue; // a release whose press wasn't ours
+                    let code = match button {
+                        PointerButton::Primary => mouse::LEFT,
+                        PointerButton::Middle => mouse::MIDDLE,
+                        PointerButton::Secondary => mouse::RIGHT,
+                        _ => continue,
+                    };
+                    // Whether a press goes to the program or selects is decided when it goes
+                    // down; its release goes the same way, even if ⇧ or the program's mouse
+                    // mode changed in between (else the program would see a button held forever).
+                    if !pressed && self.mouse.reported_button == Some(code) {
+                        self.mouse.reported_button = None;
+                        if mode.intersects(TermMode::MOUSE_MODE)
+                            && let Some(bytes) = mouse::report(code, hit.column, hit.line, false, false, mouse_modifiers(modifiers), encoding)
+                        {
+                            self.write(bytes);
                         }
-                        if let Some(bytes) = mouse::report(code, hit.column, hit.line, pressed, false, mouse_modifiers(modifiers), encoding) {
+                        continue;
+                    }
+                    if pressed && report {
+                        self.mouse.reported_button = Some(code);
+                        self.mouse.selecting = false;
+                        if let Some(bytes) = mouse::report(code, hit.column, hit.line, true, false, mouse_modifiers(modifiers), encoding) {
                             self.write(bytes);
                         }
                         continue;
@@ -359,7 +372,15 @@ impl Pane {
                 }
                 UiEvent::PointerMoved(pos) => {
                     let hit = grid.hit(pos);
-                    if report {
+                    if self.mouse.selecting {
+                        if let Some(selection) = &mut term.selection {
+                            selection.update(point(hit), hit.side);
+                            self.mouse.moved = true;
+                        }
+                    } else if report || self.mouse.reported_button.is_some() {
+                        if !mode.intersects(TermMode::MOUSE_MODE) {
+                            continue;
+                        }
                         if self.mouse.reported_cell == Some((hit.line, hit.column)) {
                             continue;
                         }
@@ -373,11 +394,6 @@ impl Pane {
                         if let Some(bytes) = mouse::report(button, hit.column, hit.line, true, true, modifiers, encoding) {
                             self.write(bytes);
                         }
-                    } else if self.mouse.selecting
-                        && let Some(selection) = &mut term.selection
-                    {
-                        selection.update(point(hit), hit.side);
-                        self.mouse.moved = true;
                     }
                 }
                 _ => {}
@@ -404,16 +420,18 @@ impl Pane {
         let escaped = escape(query);
         let pattern = if query.chars().any(char::is_uppercase) { escaped } else { format!("(?i){escaped}") };
         let mut regex = RegexSearch::new(&pattern).map_err(|error| error.to_string())?;
-        let last = self.found.clone().filter(|_| again);
+        // Go on from the match as it is now: the term moves the selection when new output
+        // scrolls the history, so it is still on the match, unlike the points saved with it.
+        let last = if again { term.selection.as_ref().and_then(|selection| selection.to_range(&term)).map(|range| (range.start, range.end)) } else { None };
         let found = if older {
             let origin = match &last {
-                Some(found) => found.start().sub(&*term, Boundary::None, 1),
+                Some((start, _)) => start.sub(&*term, Boundary::None, 1),
                 None => Point::new(term.bottommost_line(), term.last_column()),
             };
             term.search_next(&mut regex, origin, Direction::Left, Side::Left, None)
         } else {
             let origin = match &last {
-                Some(found) => found.end().add(&*term, Boundary::None, 1),
+                Some((_, end)) => end.add(&*term, Boundary::None, 1),
                 None => Point::new(term.topmost_line(), Column(0)),
             };
             term.search_next(&mut regex, origin, Direction::Right, Side::Right, None)
@@ -622,12 +640,14 @@ fn link_at(term: &Term<Listener>, hit: CellHit) -> Option<(usize, std::ops::Rang
         let same = |column: usize| row[Column(column)].hyperlink().is_some_and(|other| other == link);
         let start = (0..=hit.column).rev().take_while(|&c| same(c)).last().unwrap_or(hit.column);
         let end = (hit.column..columns).take_while(|&c| same(c)).last().unwrap_or(hit.column) + 1;
-        return Some((hit.line, start..end, link.uri().to_owned()));
+        // A link Termite won't open isn't shown as one either.
+        let uri = link.uri().to_owned();
+        return mouse::to_open(&uri).is_some().then_some((hit.line, start..end, uri));
     }
     let text: Vec<char> = (0..columns).map(|column| row[Column(column)].c).collect();
     let range = mouse::link_at(&text, hit.column)?;
-    let url = text[range.clone()].iter().collect();
-    Some((hit.line, range, url))
+    let url: String = text[range.clone()].iter().collect();
+    mouse::to_open(&url).is_some().then_some((hit.line, range, url))
 }
 
 /// `text` as a regular expression that matches it literally.
