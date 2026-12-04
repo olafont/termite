@@ -13,7 +13,7 @@ use crate::theme::{Choice, Theme, dim};
 use crate::session::{self, SavedNode, SavedTab, SavedWindow, Session};
 use crate::{commands, title_bar, window_bar};
 
-pub const DEFAULT_FONT_SIZE: f32 = 13.0;
+pub const DEFAULT_FONT_SIZE: f32 = 17.0;
 const ZOOM_IN: [KeyboardShortcut; 2] =
     [KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals), KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus)];
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);

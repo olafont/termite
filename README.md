@@ -84,7 +84,7 @@ A window started with `-e` doesn't load or save the session.
 | ⌘1 … ⌘8 | Go to that tab; ⌘9 goes to the last tab |
 | ⇧⌘[ and ⇧⌘] | Previous and next tab |
 | ⌘ ⌘ (press twice) | Open or close the command list |
-| ⌘+ / ⌘− / ⌘0 | Bigger text, smaller text, normal size |
+| ⌘+ / ⌘− / ⌘0 | Bigger text, smaller text, normal size (17 pt) |
 | ⌘⌥P | Show or hide the frame-time overlay |
 
 With the mouse: drag to select (double-click a word, triple-click a line; hold ⇧ in programs
