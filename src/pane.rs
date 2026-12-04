@@ -176,6 +176,67 @@ impl Pane {
         if self.exited { None } else { crate::process::running_program(self.pty_fd) }
     }
 
+    /// The text of the last `lines` lines (the screen and the history above it), or of the
+    /// screen when None. Lines the terminal wrapped are joined back; trailing blanks dropped.
+    pub fn text(&self, lines: Option<usize>) -> String {
+        use alacritty_terminal::term::cell::Flags;
+        let term = self.term.lock();
+        let screen = term.screen_lines() as i32;
+        // The lines counted end at the last one with text (or the cursor), not at the blank
+        // rows below a prompt.
+        let blank = |line: i32| term.grid()[Line(line)].into_iter().all(|cell| cell.c == ' ' || cell.c == '\0');
+        let mut end = screen - 1;
+        while end > term.grid().cursor.point.line.0 && blank(end) {
+            end -= 1;
+        }
+        let (first, end) = match lines {
+            None => (0, screen - 1),
+            Some(lines) => ((end + 1 - lines.min(1_000_000) as i32).max(term.topmost_line().0), end),
+        };
+        let mut text = String::new();
+        for line in first..=end {
+            let row = &term.grid()[Line(line)];
+            let mut chars = String::new();
+            for column in 0..term.columns() {
+                let cell = &row[Column(column)];
+                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                chars.push(cell.c);
+                if let Some(zerowidth) = cell.zerowidth() {
+                    chars.extend(zerowidth);
+                }
+            }
+            let wrapped = row[Column(term.columns() - 1)].flags.contains(Flags::WRAPLINE);
+            if wrapped {
+                text.push_str(&chars);
+            } else {
+                text.push_str(chars.trim_end());
+                text.push('\n');
+            }
+        }
+        let kept = text.trim_end().len();
+        text.truncate(kept);
+        text
+    }
+
+    /// The terminal's size: columns and lines.
+    pub fn grid_size(&self) -> (u16, u16) {
+        (self.size.num_cols, self.size.num_lines)
+    }
+
+    /// Whether the program asked for application cursor keys (as vim and less do).
+    pub fn app_cursor(&self) -> bool {
+        self.mode.contains(TermMode::APP_CURSOR)
+    }
+
+    /// Sends `bytes` to the program, as if typed.
+    pub fn type_bytes(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            self.write(bytes);
+        }
+    }
+
     pub fn view(&self) -> &GridView {
         &self.view
     }

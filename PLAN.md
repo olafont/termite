@@ -239,3 +239,11 @@ this tab?" closing another tab if tabs changed meanwhile (it now names the tab b
 reported mouse button left held when ⇧ changed mid-click; typing in a tab's name going to the
 find bar; ⌘⌥-arrows focusing a pane that just closed; "find again" starting from a stale place
 after new output; a restored pane whose folder is gone starting in / (now ~).
+
+**Agents over MCP (2026-12-04).** "Let agents connect" in the ◐ menu (off by default, saved in
+`settings.json`) starts an MCP server on `http://127.0.0.1:47824/mcp` (Streamable HTTP, plain
+JSON answers; `src/mcp.rs`, adapted from RustyText's). Tools (`src/app/agent.rs`), run on the UI
+thread at the start of a frame: list_panes, read_pane, send_text, send_keys, new_tab,
+split_pane, rename_tab, focus_pane, close_pane (which asks the user if a program runs).
+Checked end to end with curl against a scratch Termite: every tool, errors, and a web page's
+Origin refused (403).

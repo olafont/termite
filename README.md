@@ -138,6 +138,32 @@ the reason (the last tab closed, a shell ended, the close button, a signal…). 
 crashes, it writes `crash-<date>.log` in the same folder: what went wrong, where in the code,
 and the backtrace. Please attach both to a bug report.
 
+## Agents (MCP)
+
+Termite can let AI agents on this Mac, such as Claude Code, work in its panes over MCP (the
+Model Context Protocol). It is off until you tick **Let agents connect** in the ◐ menu of the
+window bar; the choice is kept in `settings.json`. Termite then listens on
+`http://127.0.0.1:47824/mcp`, for programs on this Mac only; web pages are turned away.
+
+```sh
+claude mcp add --scope user --transport http termite http://127.0.0.1:47824/mcp
+```
+
+| Tool | What it does |
+| --- | --- |
+| `list_panes` | The tabs and their panes: number, folder, running program, title, size, focus |
+| `read_pane` | A pane's screen, or its last N lines including the history |
+| `send_text` | Types text into a pane; with `enter: true`, runs it |
+| `send_keys` | Presses keys: `enter`, `ctrl+c`, `up`, `shift+tab`, `f5`… |
+| `new_tab` | Opens a tab, optionally named and in a given folder |
+| `split_pane` | Splits a pane right or below |
+| `rename_tab` | Renames the tab holding a pane |
+| `focus_pane` | Shows a pane and gives it the focus |
+| `close_pane` | Closes a pane; if a program runs there, asks you first |
+
+Everything an agent does shows in the window as it happens. Typing into a shell means running
+commands as you: tick the box only while you want an agent to work in Termite.
+
 ## Security
 
 What programs running in Termite can make it do (set the title, write to the clipboard, show

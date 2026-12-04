@@ -37,6 +37,8 @@ pub struct BarResponse {
     pub theme: Option<Choice>,
     /// "Edit custom colours…" was picked.
     pub edit_custom: bool,
+    /// "Let agents connect" was clicked.
+    pub toggle_agents: bool,
 }
 
 /// What the theme menu shows: the current choice, and the Custom file's error if it has one.
@@ -45,6 +47,9 @@ pub struct ThemeMenu<'a> {
     pub error: Option<&'a str>,
     /// Open the menu now, without a click (for screenshots).
     pub open: bool,
+    /// Whether agents may connect (MCP), and why the server couldn't start if it couldn't.
+    pub agents: bool,
+    pub agents_error: Option<&'a str>,
 }
 
 /// A tab name being edited.
@@ -231,6 +236,15 @@ fn theme_menu(button: &egui::Response, theme: &ThemeMenu, response: &mut BarResp
         }
         if let Some(error) = theme.error {
             ui.separator();
+            ui.label(RichText::new(error).size(11.0).color(Color32::from_rgb(0xf0, 0x7f, 0x88)));
+        }
+        ui.separator();
+        let mut agents = theme.agents;
+        let hint = format!("Lets AI agents on this Mac (Claude Code…) read and type in Termite's panes, over MCP at {}", crate::mcp::url());
+        if ui.checkbox(&mut agents, "Let agents connect").on_hover_text(hint).clicked() {
+            response.toggle_agents = true;
+        }
+        if let Some(error) = theme.agents_error {
             ui.label(RichText::new(error).size(11.0).color(Color32::from_rgb(0xf0, 0x7f, 0x88)));
         }
     });

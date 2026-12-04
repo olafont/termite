@@ -9,6 +9,7 @@ mod crash;
 mod fonts;
 mod keys;
 mod layout;
+mod mcp;
 mod mouse;
 mod palette;
 mod pane;

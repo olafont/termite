@@ -53,6 +53,16 @@ Shells in Termite get Termite's environment, minus the `CLAUDE…` variables of 
 session Termite may have been started from, plus `TERM=xterm-256color`, `COLORTERM`,
 `TERM_PROGRAM=Termite`, `TERM_PROGRAM_VERSION` and, if no locale is set, `LANG=en_US.UTF-8`.
 
+## Agents (MCP)
+
+**Let agents connect** in the ◐ menu is off by default. When ticked, Termite listens on
+`127.0.0.1:47824` (this Mac only) and lets programs that connect list, read and type into its
+panes. Typing into a shell runs commands as you, so any program on this Mac that connects
+can do what you can in a terminal. Web pages can reach `127.0.0.1` too, so requests with
+another site's `Origin`, or a `Host` other than `127.0.0.1`/`localhost` (DNS rebinding), are
+refused. Closing a pane where a program runs still asks you. Each time the server starts, it
+is noted in `termite.log`.
+
 ## The app
 
 `scripts/bundle.sh` signs Termite.app with a Developer ID and the hardened runtime when one is

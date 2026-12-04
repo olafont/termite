@@ -13,6 +13,8 @@ use crate::theme::{Choice, Theme, dim};
 use crate::session::{self, SavedNode, SavedTab, SavedWindow, Session};
 use crate::{commands, title_bar, window_bar};
 
+mod agent;
+
 pub const DEFAULT_FONT_SIZE: f32 = 17.0;
 const ZOOM_IN: [KeyboardShortcut; 2] =
     [KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals), KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus)];
@@ -94,6 +96,12 @@ pub struct App {
     theme_choice: Choice,
     /// Why the Custom theme's file couldn't be used, shown in the theme menu.
     theme_error: Option<String>,
+    /// "Let agents connect" is ticked: the MCP server should be listening.
+    agents_on: bool,
+    /// The MCP server, while it listens.
+    agents: Option<crate::mcp::Server>,
+    /// Why it couldn't listen, for the ◐ menu.
+    agents_error: Option<String>,
     /// When the Custom theme's file was last read, to reread it when it changes.
     custom_read: Option<std::time::SystemTime>,
     /// Whether the window had the focus last frame (the Custom file is checked on coming back).
@@ -220,6 +228,9 @@ impl App {
             window: None,
             theme_choice: Choice::Light,
             theme_error: None,
+            agents_on: session::load_settings().agents,
+            agents: None,
+            agents_error: None,
             custom_read: None,
             was_focused: true,
             open_theme_menu: false,
@@ -252,13 +263,24 @@ impl App {
                     pane.set_theme(theme.clone());
                 }
                 self.theme = theme;
-                session::save_settings(&session::Settings { theme: Some(choice) });
+                self.save_settings(Some(choice));
             }
             Err(error) => {
                 self.custom_read = custom_modified(); // don't retry until the file changes again
                 self.theme_error = Some(error);
             }
         }
+    }
+
+    /// Writes the settings: whether agents may connect and, if given, the theme picked (left
+    /// as it was otherwise, so a theme never picked keeps following macOS).
+    fn save_settings(&self, theme: Option<Choice>) {
+        let mut settings = session::load_settings();
+        if theme.is_some() {
+            settings.theme = theme;
+        }
+        settings.agents = self.agents_on;
+        session::save_settings(&settings);
     }
 
     /// Opens the Custom theme's file in RustyText (or the default text editor), switching to
@@ -916,6 +938,11 @@ impl eframe::App for App {
         if closed(self) {
             return;
         }
+        self.listen_to_agents(&ctx);
+        self.answer_agents(&ctx);
+        if closed(self) {
+            return;
+        }
         self.reload_custom_theme(&ctx);
         self.run_script(&ctx);
         if closed(self) {
@@ -943,13 +970,25 @@ impl eframe::App for App {
         };
         if title_bar::integrated() {
             let titles = self.tab_titles();
-            let menu = window_bar::ThemeMenu { current: self.theme_choice, error: self.theme_error.as_deref(), open: std::mem::take(&mut self.open_theme_menu) };
+            let menu = window_bar::ThemeMenu {
+                current: self.theme_choice,
+                error: self.theme_error.as_deref(),
+                open: std::mem::take(&mut self.open_theme_menu),
+                agents: self.agents_on,
+                agents_error: self.agents_error.as_deref(),
+            };
             let response = window_bar::show(ui, bar, &titles, self.active, self.renaming.as_mut(), menu);
             if let Some(choice) = response.theme {
                 self.choose_theme(choice);
             }
             if response.edit_custom {
                 self.edit_custom_theme();
+            }
+            if response.toggle_agents {
+                self.agents_on = !self.agents_on;
+                crate::crash::note(if self.agents_on { "agents may connect" } else { "agents may no longer connect" });
+                self.save_settings(None);
+                ctx.request_repaint();
             }
             if let Some(index) = response.rename {
                 self.select_tab(index);

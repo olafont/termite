@@ -57,6 +57,9 @@ pub fn path() -> Option<PathBuf> {
 pub struct Settings {
     /// None: follow macOS's appearance when Termite starts.
     pub theme: Option<crate::theme::Choice>,
+    /// Let agents connect over MCP (`mcp.rs`). Off unless ticked in the ◐ menu.
+    #[serde(default)]
+    pub agents: bool,
 }
 
 /// `TERMITE_SETTINGS` if set, else `settings.json` in Termite's folder.
