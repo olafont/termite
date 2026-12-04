@@ -1,0 +1,15 @@
+[package]
+name = "termite"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A fast, simple terminal"
+
+[dependencies]
+alacritty_terminal = "0.26"
+eframe = "0.38"
+egui = "0.38"
+libc = "0.2"
+
+[dev-dependencies]
+vt100 = "0.18"

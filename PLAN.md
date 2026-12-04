@@ -1,0 +1,191 @@
+# Termite — plan
+
+A clean-room terminal app for macOS in Rust and egui: one window, several terminals in tabs and
+split panes. Three goals, in order: **speed**, **simplicity**, **great UI**.
+
+## 1. Scope
+
+In:
+
+- Tabs (document tabs in the window bar), each holding a tree of split panes (horizontal and
+  vertical, resizable by dragging the divider, keyboard navigation between panes).
+- A full xterm-compatible terminal per pane: 256 colours and truecolor, bold/italic/underline,
+  alternate screen, mouse reporting, bracketed paste, OSC 0/2 titles, OSC 7 cwd, OSC 8 links.
+- Scrollback, mouse selection and copy, paste, find in the scrollback.
+- New tab / new pane opens in the current pane's directory.
+- Font size zoom; themes: Light, Dark, and Custom (your own colours, edited in settings and
+  saved in the settings file).
+- Remember the window's tabs, splits and directories between launches.
+
+Out (non-goals, to keep it simple):
+
+- No ribbon, no side panels, no status bar, no toolbars: the window is terminals.
+- No profiles system, triggers, scripting API, tmux integration, shell integration marks,
+  password manager, instant replay, hotkey window, inline images, AI features.
+- No ligatures, no plugin system, no multiple windows in v1 (one window, many tabs).
+- No Windows or Linux build in v1 (the code stays portable, but only macOS is tested).
+
+## 2. Clean room
+
+- The specification comes only from iTerm2's user-visible behaviour and its public
+  documentation, plus the public xterm/ECMA-48 specs. No iTerm2 source code is read, and the
+  app is not decompiled or inspected with reverse-engineering tools.
+- Own name (Termite), own icons, own look (the window bar and fonts of `~/work/CLAUDE.md`, and
+  nothing else of that layout).
+- Dependencies are permissive crates (see §4). The VT engine is a library, not iTerm2 code.
+
+## 3. Speed: targets and the decisions behind them
+
+Targets, measured on an Apple Silicon Mac, release build:
+
+| What | Target |
+| --- | --- |
+| `cat` of a 100 MB text file | under 1.5 s, UI stays responsive |
+| Frame time, full 250×70 screen of changing coloured text | under 4 ms (CPU side) |
+| Idle CPU, 10 panes open, nothing printing | ~0 % (no repaint at all) |
+| Keystroke to glyph on screen | one frame (≤ 16 ms at 60 Hz, ≤ 8 ms at 120 Hz) |
+| Launch to prompt | under 300 ms |
+
+Decisions that get there:
+
+1. **VT engine: `alacritty_terminal` 0.26** (Apache-2.0). Fast parser, correct, has a grid with
+   scrollback, damage tracking, selection, search (regex), and its own PTY + event loop
+   (`tty`, `event_loop`). RustyText uses `vt100` + `portable-pty`: simpler but slower, no damage
+   tracking, weaker coverage. Benchmark both in M1 and keep alacritty unless it loses.
+2. **Reader thread per pane, short locks.** The PTY thread parses straight into the
+   `Term` under a `FairMutex` (what alacritty's own event loop does) and releases it every
+   chunk. The UI locks only to copy the visible rows it needs, never across layout or paint.
+3. **Repaint coalescing.** The reader thread does not call `request_repaint()` per chunk; it
+   sets a dirty flag and asks for one repaint at most per frame (`request_repaint_after` of a
+   few ms when output is streaming). Under a flood, the parser runs flat out and the screen
+   shows the latest state at display rate. No output, no repaint: idle CPU stays at zero.
+4. **Custom cell renderer, row cache.** No `LayoutJob` per row per frame. Each pane keeps a
+   cache of laid-out rows keyed by a hash of the row's cells; only rows alacritty reports as
+   damaged are re-laid out. Backgrounds go in one mesh of rectangles, merged per run of equal
+   colour; glyphs come from egui's font atlas via cached galleys. Box-drawing and block
+   characters are drawn as shapes so they join exactly.
+5. **Monospace grid maths only.** Cell size from IBM Plex Mono's advance and line height;
+   no proportional layout anywhere in the terminal area.
+6. **Benchmarks from the start**: a `bench` binary that pipes a recorded byte stream through
+   the engine (throughput), and an in-app frame-time overlay (toggle with a key) for
+   renderer cost.
+
+## 4. Stack
+
+| Crate | Use |
+| --- | --- |
+| `eframe` / `egui` 0.38 | window, chrome, painting (wgpu backend) |
+| `alacritty_terminal` 0.26 | VT parser, grid, scrollback, selection, search, PTY |
+| `arboard` | clipboard |
+| `serde` + `serde_json` | settings and session file |
+| `objc2` (macOS) | window bar integration, as in RustyText |
+
+Fonts: IBM Plex Sans + IBM Plex Mono, bundled with `OFL.txt`. RustyText registers static
+per-weight TTFs (Regular, Medium, SemiBold, Bold) rather than the variable file named in
+CLAUDE.md, because egui needs one file per weight; do the same.
+
+Licence: **MIT**. Reuse from RustyText (your own code, so it can be relicensed): `look.rs`
+(palette, font sizes), `title_bar.rs` (34 pt window bar with traffic lights), and the
+key-to-bytes mapping from `terminal.rs` as a starting point.
+
+## 5. The window: terminals, nothing else
+
+The ribbon, side panel, bottom card and view toolbar of `~/work/CLAUDE.md` are left out on
+purpose: this app is terminals.
+
+- **Window bar** (34 pt, navy, as in CLAUDE.md, replacing the macOS title bar): traffic lights,
+  then **the tabs** (title from the shell or the running command, × on hover, + for a new one),
+  and at the right end a settings ⚙. No menus in it, no logo, no version.
+- **Below it, the terminals**, edge to edge. A tab holds one pane or several split panes,
+  separated by a 1 pt line you can drag; the focused pane is the one with the live cursor
+  (unfocused panes slightly dimmed). No cards, gaps or shadows around terminals.
+- **Commands** are keyboard shortcuts first: ⌘T new tab, ⌘D split right, ⌘⇧D split below,
+  ⌘W close, ⌘1…9 and ⌘⇧[ ⌘⇧] tabs, ⌘⌥arrows panes, ⌘⇧↩ zoom pane, ⌘F find, ⌘G / ⌘⇧G,
+  ⌘+ ⌘− ⌘0 font, ⌘K clear, ⌘, settings. The macOS app menu (the system menu bar at the top
+  of the screen) lists the same commands so they can be found, and a right-click in a pane
+  gives Copy, Paste, Split Right, Split Below, Close.
+- **Command list** (double-press ⌘), in the style of Claude Code's slash commands: a `›`
+  prompt at the bottom of the pane with the matching commands under it, in the terminal font.
+  Type to filter (letters in order: `gh` finds `github`), ↑↓ to choose, Tab to complete, Enter
+  to run, Esc to close. Commands act on the folder the pane's shell is in:
+  - `editor [file]`: open the folder, or that file, in RustyText.
+  - `github [pulls|issues|actions]`: open the repository's GitHub page, on the current branch.
+
+  More to come: each one is an entry in `src/commands.rs`.
+- **Find** is a small bar that appears at the top right of the pane while in use, then goes.
+- **Settings** (⌘, or ⚙) is one small window: font size, theme (Light / Dark / Custom, with
+  colour pickers for background, foreground, cursor, selection and the 16 ANSI colours),
+  Option as Meta, scrollback length.
+
+## 6. Terminal correctness checklist
+
+- Login shell from `$SHELL` (`-l`), `TERM=xterm-256color`, `COLORTERM=truecolor`,
+  `TERM_PROGRAM=Termite`, UTF-8 locale.
+- Resize: PTY size and grid size follow the pane's pixel size; text reflows.
+- New tab/pane inherits the focused pane's cwd (OSC 7, fallback: `proc_pidinfo` on the
+  child's pid).
+- Pane exit: close the pane when the shell exits cleanly; keep it with a message if it failed.
+  Closing a pane with a running command asks first.
+- Keys: arrows, Home/End, PgUp/PgDn, F1–F12 with modifiers, application cursor/keypad modes,
+  Option as Meta (setting, left/right separately), ⌘ shortcuts never reach the shell.
+- IME and dead keys (egui `Ime` events), emoji and CJK wide cells.
+- Selection: drag, double-click word, triple-click line, Alt-drag block; copy on ⌘C; selection
+  survives scrolling.
+- Paste: bracketed paste when the app asks for it; warn before pasting many lines.
+- Mouse reporting (SGR 1006) when the app asks; Shift bypasses it.
+- Scrollback 10 000 lines (setting), wheel and trackpad smooth scroll, jump to bottom on input.
+- Find: regex or plain, highlights all matches, ⌘G / ⌘⇧G.
+- Bell: visual flash of the pane, marker on the tab.
+- Cursor: block/bar/underline (DECSCUSR), blink off by default.
+
+## 7. Milestones (each one runnable)
+
+1. **Engine and bench.** Crate, `alacritty_terminal` PTY + Term in a plain egui window, one
+   pane, the row-cache renderer, coalesced repaint. `bench` binary and frame-time overlay.
+   Check: `vim`, `htop`, `less`, 100 MB `cat` against the targets.
+2. **Window bar and tabs.** Window bar, fonts, tabs, light theme.
+3. **Splits.** Pane tree, divider drag, focus, zoom pane, cwd inheritance, close/exit
+   handling.
+4. **Input and selection.** Full key map, IME, Option as Meta, selection, copy/paste, mouse
+   reporting, bracketed paste.
+5. **Find, scrollback, themes, settings.** Find bar, Dark and Custom themes, settings window,
+   font zoom, macOS app menu, right-click menu.
+6. **Session restore and polish.** Save/restore tabs, splits and cwd; bell; app icon, bundle,
+   signing as in RustyText.
+
+## 8. Decisions
+
+- No ribbon, no side panels, no status bar or toolbars: just terminals under a window bar.
+- Themes: Light (default), Dark, Custom.
+- Licence: MIT.
+
+## 9. Status
+
+**Step 1 done (2026-12-04).** One pane: `alacritty_terminal` engine, row-cached renderer with
+box-drawing and block characters drawn as rectangles, xterm key mapping, wheel scrolling,
+font zoom (⌘+ ⌘− ⌘0), light/dark theme following the system at launch, `termite -e cmd`.
+
+Measured on this Mac (release build):
+
+| What | Target | Measured |
+| --- | --- | --- |
+| Parser alone, 100 MB mixed output (`cargo run --release --example bench`) | — | 0.77 s (131 MB/s); vt100: 1.83 s |
+| `cat` of a 100 MB file in the app | < 1.5 s | 0.9–1.0 s |
+| Frame time while flooding, 217×49 window | < 4 ms | typical 0.5–1 ms, worst 3.9 ms, 60 fps |
+| Idle CPU | ~0 % | 0.0 % |
+
+The frame-time overlay: ⌘⌥P, or start with `TERMITE_STATS=1` (also prints to stderr).
+`TERMITE_WINDOW=WIDTHxHEIGHT` sets the starting window size, for benchmarks.
+
+Checked by screenshot: default login shell prompt, `top` (redraws in place), `less`, `vim`
+with syntax colours (alternate screen), box tables, blocks, 256 colours and truecolor, CJK.
+The reply path to the shell works (cursor-position report). The window title follows the
+shell without keeping the app awake.
+
+Not yet verified: typing in the app (keys, Ctrl+C, arrows, ⌘V paste). Scripts here can't
+send keystrokes to the window; needs a manual try.
+
+**Command list done (2026-12-04).** `TERMITE_LIST=query` opens it at launch (for screenshots).
+RustyText now accepts a folder (2026-12-04, uncommitted in ~/work/RustyText): the Open panel
+shows it, and the window's Open/Save panels and terminal start there. The installed
+/Applications/RustyText.app needs rebuilding (`scripts/bundle.sh --install`) for `editor` to use it.

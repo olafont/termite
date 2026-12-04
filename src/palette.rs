@@ -1,0 +1,223 @@
+//! The command list, in the style of Claude Code's slash commands: double-press ⌘ and a prompt
+//! opens at the bottom of the pane, with the commands listed under it. Type to filter, ↑↓ to
+//! choose, Tab to complete, Enter to run, Esc to close.
+
+use egui::{Align2, Event, Key, Modifiers, Painter, Rect, Stroke, Vec2, pos2, vec2};
+
+use crate::commands::{self, Command};
+use crate::fonts;
+use crate::theme::{Theme, dim};
+
+/// Longest a ⌘ press can be held and still count as a tap, and longest between two taps.
+const TAP: f64 = 0.35;
+const BETWEEN_TAPS: f64 = 0.45;
+const PADDING: f32 = 8.0;
+
+/// Notices ⌘ pressed twice quickly on its own (no other key or click in between).
+#[derive(Default)]
+pub struct DoubleTap {
+    /// When ⌘ went down, while it is down and nothing else happened.
+    down_at: Option<f64>,
+    clean: bool,
+    last_tap: Option<f64>,
+}
+
+impl DoubleTap {
+    /// Feeds one frame's events (all stamped `time`); true when this frame completes a double tap.
+    pub fn update(&mut self, events: &[Event], time: f64) -> bool {
+        let mut fired = false;
+        for event in events {
+            match event {
+                Event::ModifiersChanged(modifiers) => {
+                    let only_cmd = modifiers.mac_cmd && !modifiers.shift && !modifiers.alt && !modifiers.ctrl;
+                    if modifiers.mac_cmd {
+                        if self.down_at.is_none() {
+                            self.down_at = Some(time);
+                            self.clean = only_cmd;
+                        } else if !only_cmd {
+                            self.clean = false;
+                        }
+                    } else if let Some(down_at) = self.down_at.take() {
+                        let tap = self.clean && time - down_at <= TAP && *modifiers == Modifiers::NONE;
+                        if !tap {
+                            self.last_tap = None;
+                        } else if self.last_tap.is_some_and(|last| time - last <= BETWEEN_TAPS) {
+                            self.last_tap = None;
+                            fired = true;
+                        } else {
+                            self.last_tap = Some(time);
+                        }
+                    }
+                }
+                Event::Key { .. } | Event::Text(_) | Event::PointerButton { .. } | Event::Paste(_) | Event::Copy | Event::Cut => {
+                    self.clean = false;
+                    self.last_tap = None;
+                }
+                _ => {}
+            }
+        }
+        fired
+    }
+}
+
+pub enum Outcome {
+    Stay,
+    Close,
+    Run(&'static Command, String),
+}
+
+#[derive(Default)]
+pub struct Palette {
+    query: String,
+    selected: usize,
+    /// What went wrong with the last command run, shown under the prompt.
+    pub error: Option<String>,
+}
+
+impl Palette {
+    pub fn handle(&mut self, events: Vec<Event>) -> Outcome {
+        for event in events {
+            let matches = commands::matching(&self.query);
+            match event {
+                Event::Text(text) | Event::Paste(text) => {
+                    self.query.extend(text.chars().filter(|c| !c.is_control()));
+                    self.edited();
+                }
+                Event::Key { key, pressed: true, modifiers, .. } => match key {
+                    Key::Escape => return Outcome::Close,
+                    Key::Backspace if modifiers.mac_cmd || modifiers.alt => {
+                        self.query.clear();
+                        self.edited();
+                    }
+                    Key::Backspace => {
+                        self.query.pop();
+                        self.edited();
+                    }
+                    Key::ArrowDown if !matches.is_empty() => self.selected = (self.selected + 1) % matches.len(),
+                    Key::ArrowUp if !matches.is_empty() => self.selected = (self.selected + matches.len() - 1) % matches.len(),
+                    Key::Tab => {
+                        if let Some(command) = matches.get(self.selected) {
+                            self.query = format!("{} ", command.name);
+                            self.edited();
+                        }
+                    }
+                    Key::Enter => {
+                        if let Some(command) = matches.get(self.selected) {
+                            return Outcome::Run(command, commands::arguments(&self.query).to_owned());
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        Outcome::Stay
+    }
+
+    pub fn with_query(query: &str) -> Self {
+        Self { query: query.to_owned(), ..Self::default() }
+    }
+
+    fn edited(&mut self) {
+        self.selected = 0;
+        self.error = None;
+    }
+
+    /// Draws the list over the bottom of `pane`, in the terminal's font and colours.
+    pub fn paint(&self, painter: &Painter, pane: Rect, theme: &Theme, font_size: f32, cell: Vec2) {
+        let font = fonts::mono(font_size, false, false);
+        let bold = fonts::mono(font_size, true, false);
+        let faint = dim(theme.foreground, theme.background);
+        let rule = dim(faint, theme.background);
+        let accent = theme.cursor;
+
+        let matches = commands::matching(&self.query);
+        let rows = 1 + self.error.is_some() as usize + matches.len().max(1);
+        let height = cell.y * (rows as f32 + 1.0) + 2.0 * PADDING;
+        let card = Rect::from_min_max(pos2(pane.left(), pane.bottom() - height), pane.max);
+        painter.rect_filled(card, 0.0, theme.background);
+        painter.hline(card.x_range(), card.top(), Stroke::new(1.0, rule));
+
+        let x = card.left() + PADDING;
+        let mut y = card.top() + PADDING;
+        let line = |y: f32| pos2(x, y + cell.y / 2.0);
+
+        // The prompt: › query▌
+        painter.text(line(y), Align2::LEFT_CENTER, "›", bold.clone(), accent);
+        let typed = painter.text(line(y) + vec2(2.0 * cell.x, 0.0), Align2::LEFT_CENTER, &self.query, font.clone(), theme.foreground);
+        let caret = Rect::from_min_size(pos2(typed.right(), y + 2.0), vec2(cell.x, cell.y - 4.0));
+        painter.rect_filled(caret, 0.0, accent);
+        y += cell.y;
+        painter.hline(card.left()..=card.right(), y + cell.y / 2.0, Stroke::new(1.0, rule));
+        y += cell.y;
+
+        if let Some(error) = &self.error {
+            painter.text(line(y) + vec2(2.0 * cell.x, 0.0), Align2::LEFT_CENTER, format!("✗ {error}"), font.clone(), theme.ansi[1]);
+            y += cell.y;
+        }
+        if matches.is_empty() {
+            painter.text(line(y) + vec2(2.0 * cell.x, 0.0), Align2::LEFT_CENTER, "No matching command", font.clone(), faint);
+        }
+        let name_width = commands::COMMANDS.iter().map(|c| c.name.len() + c.args.len() + 2).max().unwrap_or(0) + 3;
+        for (i, command) in matches.iter().enumerate() {
+            let selected = i == self.selected;
+            let (name_color, text_color) = if selected { (accent, accent) } else { (theme.foreground, faint) };
+            let start = line(y) + vec2(2.0 * cell.x, 0.0);
+            let name = painter.text(start, Align2::LEFT_CENTER, format!("/{}", command.name), if selected { bold.clone() } else { font.clone() }, name_color);
+            painter.text(pos2(name.right() + cell.x, start.y), Align2::LEFT_CENTER, command.args, font.clone(), faint);
+            let description_x = start.x + name_width as f32 * cell.x;
+            painter.text(pos2(description_x, start.y), Align2::LEFT_CENTER, command.description, font.clone(), text_color);
+            y += cell.y;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmd(down: bool) -> Event {
+        Event::ModifiersChanged(if down { Modifiers::MAC_CMD | Modifiers::COMMAND } else { Modifiers::NONE })
+    }
+
+    fn key() -> Event {
+        Event::Key { key: Key::C, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }
+    }
+
+    #[test]
+    fn fires_on_two_quick_taps() {
+        let mut tap = DoubleTap::default();
+        assert!(!tap.update(&[cmd(true)], 0.0));
+        assert!(!tap.update(&[cmd(false)], 0.1));
+        assert!(!tap.update(&[cmd(true)], 0.2));
+        assert!(tap.update(&[cmd(false)], 0.3));
+        // A third tap starts over rather than firing again.
+        assert!(!tap.update(&[cmd(true), cmd(false)], 0.4));
+    }
+
+    #[test]
+    fn ignores_shortcuts_slow_taps_and_long_presses() {
+        let mut tap = DoubleTap::default();
+        // ⌘C in between: not a double tap.
+        tap.update(&[cmd(true)], 0.0);
+        tap.update(&[cmd(false)], 0.1);
+        tap.update(&[cmd(true), key()], 0.2);
+        assert!(!tap.update(&[cmd(false)], 0.3));
+        // Taps too far apart.
+        tap.update(&[cmd(true), cmd(false)], 1.0);
+        assert!(!tap.update(&[cmd(true), cmd(false)], 2.0));
+        // Held too long.
+        let mut tap = DoubleTap::default();
+        tap.update(&[cmd(true), cmd(false)], 0.0);
+        tap.update(&[cmd(true)], 0.1);
+        assert!(!tap.update(&[cmd(false)], 0.9));
+    }
+
+    #[test]
+    fn enter_runs_the_chosen_command_with_its_arguments() {
+        let mut palette = Palette::default();
+        let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let outcome = palette.handle(vec![Event::Text("github pulls".into()), enter]);
+        assert!(matches!(outcome, Outcome::Run(command, args) if command.name == "github" && args == "pulls"));
+    }
+}
