@@ -186,6 +186,6 @@ Not yet verified: typing in the app (keys, Ctrl+C, arrows, ⌘V paste). Scripts 
 send keystrokes to the window; needs a manual try.
 
 **Command list done (2026-12-04).** `TERMITE_LIST=query` opens it at launch (for screenshots).
-RustyText now accepts a folder (2026-12-04, uncommitted in ~/work/RustyText): the Open panel
-shows it, and the window's Open/Save panels and terminal start there. The installed
-/Applications/RustyText.app needs rebuilding (`scripts/bundle.sh --install`) for `editor` to use it.
+RustyText accepts a folder (2026-12-04, branch `folder-support` in ~/work/RustyText, installed
+in /Applications): the Open panel shows it, and the window's Open/Save panels and terminal
+start there. Checked end to end with `open -a RustyText <folder>`.
