@@ -63,7 +63,9 @@ fn main() -> eframe::Result {
                 return Ok(Box::new(app));
             }
             let persist = command.is_none();
-            let pane = Pane::spawn(ctx, command, None, theme.clone(), app::DEFAULT_FONT_SIZE)?;
+            // A new shell starts in ~; a command given with -e runs where Termite was started.
+            let cwd = if persist { app::home() } else { None };
+            let pane = Pane::spawn(ctx, command, cwd, theme.clone(), app::DEFAULT_FONT_SIZE)?;
             Ok(Box::new(app::App::new(pane, theme, persist)))
         }),
     )

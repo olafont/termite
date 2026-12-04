@@ -215,10 +215,9 @@ impl App {
 
     // MARK: - Opening and closing
 
-    /// A new shell in the focused pane's folder.
+    /// A new shell in the home folder (~).
     fn spawn(&mut self, ctx: &egui::Context) -> Option<PaneId> {
-        let cwd = self.focused_pane().and_then(Pane::cwd);
-        self.spawn_in(ctx, cwd)
+        self.spawn_in(ctx, home())
     }
 
     fn spawn_in(&mut self, ctx: &egui::Context, cwd: Option<std::path::PathBuf>) -> Option<PaneId> {
@@ -237,7 +236,7 @@ impl App {
         }
     }
 
-    /// Opens a new pane beside the focused one, in the folder its shell is in.
+    /// Opens a new pane beside the focused one, in the home folder.
     fn new_pane(&mut self, ctx: &egui::Context, direction: Direction) {
         let Some(id) = self.spawn(ctx) else { return };
         let tab = &mut self.tabs[self.active];
@@ -246,7 +245,7 @@ impl App {
         self.palette = None;
     }
 
-    /// Opens a new tab after the current one, in the folder the focused shell is in.
+    /// Opens a new tab after the current one, in the home folder.
     fn new_tab(&mut self, ctx: &egui::Context) {
         let Some(id) = self.spawn(ctx) else { return };
         self.tabs.insert(self.active + 1, Tab { name: None, tree: Node::Pane(id), focused: id, rects: Vec::new() });
@@ -753,4 +752,9 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.theme.background.to_normalized_gamma_f32()
     }
+}
+
+/// The home folder (~), where new terminals start.
+pub fn home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(Into::into)
 }

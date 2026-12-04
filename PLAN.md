@@ -12,7 +12,7 @@ In:
 - A full xterm-compatible terminal per pane: 256 colours and truecolor, bold/italic/underline,
   alternate screen, mouse reporting, bracketed paste, OSC 0/2 titles, OSC 7 cwd, OSC 8 links.
 - Scrollback, mouse selection and copy, paste, find in the scrollback.
-- New tab / new pane opens in the current pane's directory.
+- New tabs and new panes open in the home folder (~).
 - Font size zoom; themes: Light, Dark, and Custom (your own colours, edited in settings and
   saved in the settings file).
 - Remember the window's tabs, splits and directories between launches.
@@ -193,8 +193,8 @@ start there. Checked end to end with `open -a RustyText <folder>`.
 **Window bar and panes (2026-12-04).** The navy window bar replaces the macOS title bar: the
 focused pane's title, and at the right a new-pane button (⌘D right, ⇧⌘D below). Panes split
 the window with 1 pt dividers you can drag; click or ⌘⌥ arrows to focus; ⌘W or `exit` closes a
-pane, and the window closes with its last one. A new pane starts in the focused pane's folder.
-Tabs live in the window bar: ⌘T new tab (in the focused pane's folder), ⌘1–9, ⇧⌘[ and ⇧⌘]
+pane, and the window closes with its last one. New tabs and panes, and the first pane without a saved session, start in ~.
+Tabs live in the window bar: ⌘T new tab (in ~), ⌘1–9, ⇧⌘[ and ⇧⌘]
 to switch, × or middle-click to close. Closing a pane, tab or window that still runs a program
 asks first (Enter closes, Esc cancels); a shell at its prompt closes without asking. A setuid
 program such as `top` can't be named, so it shows as "a program".
