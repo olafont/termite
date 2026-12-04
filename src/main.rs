@@ -21,7 +21,20 @@ mod window_bar;
 
 use pane::Pane;
 
+/// Removes the variables of a Claude Code session Termite may have been started from
+/// (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, …): passed on to every shell, they would make a
+/// `claude` run there believe it is a helper inside that session. Variables set in the shell's
+/// own startup files come back, since the shells read those files themselves.
+fn forget_launcher_session() {
+    let inherited: Vec<_> = std::env::vars_os().map(|(name, _)| name).filter(|name| name.to_string_lossy().starts_with("CLAUDE")).collect();
+    for name in inherited {
+        // SAFETY: called first thing in main, before any other thread exists.
+        unsafe { std::env::remove_var(name) };
+    }
+}
+
 fn main() -> eframe::Result {
+    forget_launcher_session();
     crash::install();
     crash::log_signals();
     let args: Vec<String> = std::env::args().skip(1).collect();
