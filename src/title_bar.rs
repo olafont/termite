@@ -30,6 +30,37 @@ pub fn viewport(builder: ViewportBuilder) -> ViewportBuilder {
     builder.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false)
 }
 
+/// Stops macOS from moving the window itself when a drag starts in the bar. With the title bar
+/// hidden, macOS still treats its strip as one to grab, so a drag that starts on a tab moved
+/// the window and the tab never saw it. Termite moves the window itself instead, from the
+/// bar's empty space (`drag_area`, which asks macOS to, and that works on a window that isn't
+/// "movable").
+pub fn keep_window_still(window: &impl raw_window_handle::HasWindowHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_void};
+        #[link(name = "objc")]
+        unsafe extern "C" {
+            fn sel_registerName(name: *const c_char) -> *mut c_void;
+            fn objc_msgSend();
+        }
+        let Ok(handle) = window.window_handle() else { return };
+        let raw_window_handle::RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return };
+        // SAFETY: `ns_view` is the window's live NSView; `window` and `setMovable:` are plain
+        // AppKit messages, sent through objc_msgSend cast to their exact signatures.
+        unsafe {
+            let get: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+            let set: unsafe extern "C" fn(*mut c_void, *mut c_void, bool) = std::mem::transmute(objc_msgSend as *const ());
+            let ns_window = get(appkit.ns_view.as_ptr(), sel_registerName(c"window".as_ptr()));
+            if !ns_window.is_null() {
+                set(ns_window, sel_registerName(c"setMovable:".as_ptr()), false);
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 /// Lays out the bar in `bar`: the drag area first (so the widgets added by `contents`,
 /// which are registered later, take their clicks), then `contents` in the space right
 /// of the traffic lights. `id` tells the bars of different windows apart.

@@ -247,3 +247,17 @@ thread at the start of a frame: list_panes, read_pane, send_text, send_keys, new
 split_pane, rename_tab, focus_pane, close_pane (which asks the user if a program runs).
 Checked end to end with curl against a scratch Termite: every tool, errors, and a web page's
 Origin refused (403).
+
+**Banner, draggable tabs (2026-12-06).** Each pane has a 24 pt banner across its top: the
+path of its shell's folder (home written `~`), Plex Sans 13, orange text (#F09A5C on dark, #C25A14 on light), on the terminal's background
+moved towards its text colour (10 % on dark, 3 % on light). The folder is looked up at most twice a second. Tabs can be
+dragged to reorder them (live, slot by slot); tabs carry a key that never changes, so their
+egui ids survive the move; the shown tab stays shown; the order is saved with the session. A drag starting on a tab
+used to move the window instead (macOS still treats the hidden title bar's strip as a handle);
+the window is now set not "movable" (`title_bar::keep_window_still`), and Termite moves it
+itself from the bar's empty space, as before.
+
+**Zoom (2026-12-06).** Double-press Control: the focused pane's side of every split on the way
+to it gets 80 % of the room (`layout::ZOOMED`), so it grows and the other panes stay visible;
+again to go back. Per tab; it follows the focus to another pane; dragging a divider ends it.
+The splits' own ratios are kept. `TERMITE_SCRIPT` letter `z` toggles it, for screenshots.

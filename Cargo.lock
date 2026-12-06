@@ -3204,6 +3204,7 @@ dependencies = [
  "eframe",
  "egui",
  "libc",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "vt100",

@@ -5,6 +5,9 @@ use egui::{Rect, pos2};
 
 pub type PaneId = u64;
 
+/// The share of each split a zoomed pane's side gets (double-press Control).
+pub const ZOOMED: f32 = 0.8;
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Direction {
     /// The new pane goes to the right; the divider is vertical.
@@ -67,17 +70,24 @@ impl Node {
     }
 
     /// Every pane with its rectangle in `area`, and every divider.
-    pub fn layout(&self, area: Rect, panes: &mut Vec<(PaneId, Rect)>, dividers: &mut Vec<Divider>, path: &mut Vec<bool>) {
+    /// `zoomed`, if given, gets most of the room: every split on the way to it gives its side
+    /// `ZOOMED` of the space, so the other panes stay visible, smaller.
+    pub fn layout(&self, area: Rect, zoomed: Option<PaneId>, panes: &mut Vec<(PaneId, Rect)>, dividers: &mut Vec<Divider>, path: &mut Vec<bool>) {
         match self {
             Node::Pane(id) => panes.push((*id, area)),
             Node::Split { direction, ratio, first, second } => {
-                let (a, line, b) = cut(area, *direction, *ratio);
+                let ratio = match zoomed {
+                    Some(id) if first.panes().contains(&id) => ZOOMED,
+                    Some(id) if second.panes().contains(&id) => 1.0 - ZOOMED,
+                    _ => *ratio,
+                };
+                let (a, line, b) = cut(area, *direction, ratio);
                 dividers.push(Divider { path: path.clone(), direction: *direction, line, area });
                 path.push(false);
-                first.layout(a, panes, dividers, path);
+                first.layout(a, zoomed, panes, dividers, path);
                 path.pop();
                 path.push(true);
-                second.layout(b, panes, dividers, path);
+                second.layout(b, zoomed, panes, dividers, path);
                 path.pop();
             }
         }
@@ -138,9 +148,26 @@ mod tests {
     use super::*;
 
     fn rects(node: &Node) -> Vec<(PaneId, Rect)> {
+        zoomed_rects(node, None)
+    }
+
+    fn zoomed_rects(node: &Node, zoomed: Option<PaneId>) -> Vec<(PaneId, Rect)> {
         let mut panes = Vec::new();
-        node.layout(Rect::from_min_max(pos2(0.0, 0.0), pos2(201.0, 101.0)), &mut panes, &mut Vec::new(), &mut Vec::new());
+        node.layout(Rect::from_min_max(pos2(0.0, 0.0), pos2(201.0, 101.0)), zoomed, &mut panes, &mut Vec::new(), &mut Vec::new());
         panes
+    }
+
+    #[test]
+    fn a_zoomed_pane_takes_most_of_the_room_and_the_others_stay_visible() {
+        let mut tree = Node::Pane(1);
+        tree.split(1, 2, Direction::Right);
+        tree.split(2, 3, Direction::Below);
+        let area = |panes: &[(PaneId, Rect)], id| panes.iter().find(|(pane, _)| *pane == id).unwrap().1.area();
+        let zoomed = zoomed_rects(&tree, Some(3));
+        assert!(area(&zoomed, 3) > 0.6 * 201.0 * 101.0, "most of the room");
+        assert!(area(&zoomed, 1) > 0.0 && area(&zoomed, 2) > 0.0, "the others still show");
+        // The split's own ratio is kept for when the zoom ends.
+        assert_eq!(rects(&tree)[0].1.right(), 101.0);
     }
 
     #[test]

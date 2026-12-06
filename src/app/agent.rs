@@ -160,7 +160,7 @@ impl App {
                 let id = self.spawn_in(ctx, cwd.or_else(super::home)).ok_or("Couldn't start a shell.")?;
                 let name = arguments.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
                 let at = (self.active + 1).min(self.tabs.len());
-                self.tabs.insert(at, Tab { name, tree: Node::Pane(id), focused: id, rects: Vec::new() });
+                self.tabs.insert(at, Tab { key: super::next_tab_key(), name, tree: Node::Pane(id), focused: id, rects: Vec::new(), zoomed: false });
                 self.select_tab(at);
                 Ok(json!({ "pane": id, "tab": at }).to_string())
             }

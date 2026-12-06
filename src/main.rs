@@ -83,6 +83,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation| {
             let ctx = &creation.egui_ctx;
+            if title_bar::integrated() {
+                title_bar::keep_window_still(creation);
+            }
             fonts::install(ctx);
             // Tooltips are the only egui widgets left: dark pills with light text.
             ctx.set_visuals(egui::Visuals::dark());

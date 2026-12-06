@@ -90,7 +90,12 @@ pub struct Pane {
     hover_link: Option<(usize, std::ops::Range<usize>, String)>,
     /// The search match shown (selected), to go on from.
     found: Option<Match>,
+    /// The folder's path for the banner, and when it was last looked up.
+    folder: Option<(std::time::Instant, String)>,
 }
+
+/// The height of the banner above each pane, in points.
+pub const BANNER_HEIGHT: f32 = 24.0;
 
 #[derive(Default)]
 struct MouseState {
@@ -162,6 +167,7 @@ impl Pane {
             selected: Vec::new(),
             hover_link: None,
             found: None,
+            folder: None,
         })
     }
 
@@ -235,6 +241,28 @@ impl Pane {
         if !bytes.is_empty() {
             self.write(bytes);
         }
+    }
+
+    /// Draws the banner in `rect`: one line with the path of the folder the shell is in, on a
+    /// background a shade off the terminal's. Not editable. The folder is looked up at most
+    /// twice a second, to keep frames cheap.
+    pub fn show_banner(&mut self, ui: &Ui, rect: Rect) {
+        let now = std::time::Instant::now();
+        let stale = self.folder.as_ref().is_none_or(|(at, _)| now.duration_since(*at) > std::time::Duration::from_millis(500));
+        if stale {
+            self.folder = Some((now, folder_name(self.cwd())));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        let theme = self.view.theme();
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, banner_color(theme.foreground, theme.background));
+        let text_color = banner_text(theme.background);
+        let name = self.folder.as_ref().map_or("", |(_, name)| name.as_str());
+        let mut job = egui::text::LayoutJob::single_section(name.to_owned(), egui::TextFormat::simple(crate::fonts::sans(13.0, false), text_color));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * PADDING).max(10.0));
+        let galley = painter.layout_job(job);
+        let at = egui::pos2(rect.left() + PADDING, rect.center().y - galley.size().y / 2.0);
+        painter.galley(at, galley, text_color);
     }
 
     pub fn view(&self) -> &GridView {
@@ -635,6 +663,37 @@ fn shell_env() -> HashMap<String, String> {
     env
 }
 
+/// Whether a colour is dark (a dark theme's background).
+fn is_dark(color: egui::Color32) -> bool {
+    (color.r() as u32 * 299 + color.g() as u32 * 587 + color.b() as u32 * 114) / 1000 < 128
+}
+
+/// The banner's background: the terminal's, a little brighter. On a dark theme it moves 10%
+/// towards the text colour; on a light one, which is already bright, 3% (a faint shade, so the
+/// strip still shows).
+fn banner_color(foreground: egui::Color32, background: egui::Color32) -> egui::Color32 {
+    let amount = if is_dark(background) { 0.10 } else { 0.03 };
+    let mix = |text: u8, back: u8| ((back as f32) + (text as f32 - back as f32) * amount).round() as u8;
+    egui::Color32::from_rgb(mix(foreground.r(), background.r()), mix(foreground.g(), background.g()), mix(foreground.b(), background.b()))
+}
+
+/// The banner's text: orange, lighter on a dark background, deeper on a light one so it
+/// stays readable.
+fn banner_text(background: egui::Color32) -> egui::Color32 {
+    if is_dark(background) { egui::Color32::from_rgb(0xF0, 0x9A, 0x5C) } else { egui::Color32::from_rgb(0xC2, 0x5A, 0x14) }
+}
+
+/// What the banner says for `cwd`: its path, with "~" for the home folder.
+fn folder_name(cwd: Option<PathBuf>) -> String {
+    let Some(cwd) = cwd else { return String::new() };
+    if let Some(home) = std::env::var_os("HOME")
+        && let Ok(rest) = cwd.strip_prefix(&home)
+    {
+        return if rest.as_os_str().is_empty() { "~".to_owned() } else { format!("~/{}", rest.display()) };
+    }
+    cwd.display().to_string()
+}
+
 /// Where the grid is drawn, to turn pointer positions into cells.
 #[derive(Clone, Copy)]
 struct Grid {
@@ -732,6 +791,21 @@ impl Drop for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_banner_names_the_folder() {
+        assert_eq!(folder_name(Some("/usr/share".into())), "/usr/share");
+        assert_eq!(folder_name(Some("/".into())), "/");
+        assert_eq!(folder_name(None), "");
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            assert_eq!(folder_name(Some(home.clone())), "~");
+            assert_eq!(folder_name(Some(home.join("work/termite"))), "~/work/termite");
+        }
+        let dark = banner_color(egui::Color32::WHITE, egui::Color32::BLACK);
+        assert!(dark.r() > 15 && dark.r() < 35, "a shade lighter than black");
+        assert!(banner_text(egui::Color32::BLACK).r() > banner_text(egui::Color32::WHITE).r(), "lighter orange on dark");
+    }
 
     #[test]
     fn knows_the_folder_its_shell_is_in() {

@@ -29,6 +29,8 @@ pub struct BarResponse {
     pub new_tab: bool,
     pub select: Option<usize>,
     pub close: Option<usize>,
+    /// A tab was dragged from one place to another: (from, to).
+    pub moved: Option<(usize, usize)>,
     /// A tab was double-clicked: its name is to be edited.
     pub rename: Option<usize>,
     /// The name being edited is done with: kept (true, Enter or a click elsewhere) or not (Esc).
@@ -62,8 +64,9 @@ pub struct Rename {
 }
 
 /// Draws the bar in `bar` with one tab per title, `active` being the one shown, and the field
-/// for a tab's new name when one is being edited.
-pub fn show(ui: &mut Ui, bar: Rect, titles: &[String], active: usize, mut renaming: Option<&mut Rename>, theme: ThemeMenu) -> BarResponse {
+/// for a tab's new name when one is being edited. `keys` name the tabs for good (unlike their
+/// places, which change as they are dragged), one per title.
+pub fn show(ui: &mut Ui, bar: Rect, titles: &[String], keys: &[u64], active: usize, mut renaming: Option<&mut Rename>, theme: ThemeMenu) -> BarResponse {
     let mut response = BarResponse::default();
     ui.painter().rect_filled(bar, 0.0, NAVY);
     title_bar::show(ui, bar, ui.make_persistent_id("window-bar"), |ui| {
@@ -75,12 +78,22 @@ pub fn show(ui: &mut Ui, bar: Rect, titles: &[String], active: usize, mut renami
             let rect = Rect::from_min_size(pos2(x, bar.center().y - TAB_HEIGHT / 2.0), vec2(width, TAB_HEIGHT));
             match renaming.as_deref_mut().filter(|rename| rename.index == index) {
                 Some(rename) => response.rename_done = rename_field(ui, rect, rename),
-                None => match tab(ui, rect, title, index == active, index) {
-                    TabClick::Select => response.select = Some(index),
-                    TabClick::Close => response.close = Some(index),
-                    TabClick::Rename => response.rename = Some(index),
-                    TabClick::None => {}
-                },
+                None => {
+                    let (click, dragged) = tab(ui, rect, title, index == active, keys.get(index).copied().unwrap_or(index as u64));
+                    match click {
+                        TabClick::Select => response.select = Some(index),
+                        TabClick::Close => response.close = Some(index),
+                        TabClick::Rename => response.rename = Some(index),
+                        TabClick::None => {}
+                    }
+                    // Dragged: the tab takes the place under the pointer, the others make room.
+                    if let Some(x) = dragged {
+                        let to = (((x - left) / (width + 4.0)).floor().max(0.0) as usize).min(titles.len() - 1);
+                        if to != index {
+                            response.moved = Some((index, to));
+                        }
+                    }
+                }
             }
             x += width + 4.0;
         }
@@ -138,11 +151,24 @@ fn rename_field(ui: &mut Ui, rect: Rect, rename: &mut Rename) -> Option<bool> {
 }
 
 /// One tab: its title, cut with … when too long, and a × (always on the active tab, on hover
-/// on the others).
-fn tab(ui: &mut Ui, rect: Rect, title: &str, active: bool, index: usize) -> TabClick {
-    let response = ui.interact(rect, ui.make_persistent_id(("tab", index)), Sense::CLICK);
+/// on the others). Also returns the pointer's x while the tab is being dragged.
+fn tab(ui: &mut Ui, rect: Rect, title: &str, active: bool, key: u64) -> (TabClick, Option<f32>) {
+    let response = ui.interact(rect, ui.make_persistent_id(("tab", key)), Sense::CLICK | Sense::DRAG);
     let close_rect = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(16.0, 16.0));
-    let close = ui.interact(close_rect, ui.make_persistent_id(("tab-close", index)), Sense::CLICK);
+    let close = ui.interact(close_rect, ui.make_persistent_id(("tab-close", key)), Sense::CLICK);
+    let dragged = response.dragged().then(|| response.interact_pointer_pos().map(|pos| pos.x)).flatten();
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    if response.drag_started() && !active {
+        return (TabClick::Select, dragged);
+    }
+    let click = tab_click(ui, rect, title, active, &response, &close);
+    (click, dragged)
+}
+
+fn tab_click(ui: &Ui, rect: Rect, title: &str, active: bool, response: &egui::Response, close: &egui::Response) -> TabClick {
+    let close_rect = close.rect;
     let hovered = response.hovered() || close.hovered();
 
     let fill = if active {
@@ -267,4 +293,63 @@ fn plus_icon(painter: &egui::Painter, rect: Rect) {
     let stroke = Stroke::new(1.4, ICON);
     painter.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
     painter.line_segment([c + vec2(0.0, -5.0), c + vec2(0.0, 5.0)], stroke);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, RawInput, ViewportCommand, ViewportId};
+
+    /// Drags from `from` to `to` over a bar with tabs a, b, c (a shown); the moves the bar
+    /// asked for, and whether it asked to move the window.
+    fn drag(from: Pos2, to: Pos2) -> (Vec<(usize, usize)>, bool) {
+        let ctx = egui::Context::default();
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut frames = vec![vec![Event::PointerMoved(from)], vec![button(from, true)]];
+        for step in 1..=10 {
+            frames.push(vec![Event::PointerMoved(from + (to - from) * (step as f32 / 10.0))]);
+        }
+        frames.push(vec![button(to, false)]);
+        let mut titles = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        let mut keys = vec![1, 2, 3];
+        let mut active = 0;
+        let (mut moves, mut window) = (Vec::new(), false);
+        for (index, events) in frames.into_iter().enumerate() {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 400.0))),
+                time: Some(index as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let bar = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, title_bar::HEIGHT));
+                let theme = ThemeMenu { current: Choice::Light, error: None, open: false, agents: false, agents_error: None };
+                let response = show(ui, bar, &titles, &keys, active, None, theme);
+                if let Some(index) = response.select {
+                    active = index;
+                }
+                if let Some((from, to)) = response.moved {
+                    moves.push((from, to));
+                    let title = titles.remove(from);
+                    titles.insert(to, title);
+                    let key = keys.remove(from);
+                    keys.insert(to, key);
+                    active = to;
+                }
+            });
+            output.textures_delta.clear();
+            let commands = output.viewport_output.remove(&ViewportId::ROOT).map(|viewport| viewport.commands).unwrap_or_default();
+            window |= commands.iter().any(|command| matches!(command, ViewportCommand::StartDrag));
+        }
+        (moves, window)
+    }
+
+    #[test]
+    fn dragging_a_tab_moves_it() {
+        let y = title_bar::HEIGHT / 2.0;
+        let start = title_bar::TRAFFIC_LIGHTS + 30.0;
+        let (moves, window) = drag(pos2(start, y), pos2(start + 2.5 * (TAB_MAX_WIDTH + 4.0), y));
+        assert!(!window, "the window must not move");
+        assert_eq!(moves.last().map(|(_, to)| *to), Some(2), "moves: {moves:?}");
+    }
 }

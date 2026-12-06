@@ -9,9 +9,12 @@ Its goals, in order: **speed**, **simplicity**, **a clean interface**.
 ## Features
 
 - **Tabs** in the window bar. A new tab is "untitled" until you double-click it to give it a
-  name.
+  name. Drag a tab to put it somewhere else; the order is saved with the session.
 - **Split panes**: split any pane to the right or below, drag the line between two panes to
   resize them, click a pane or use the keyboard to move between them.
+- **A banner on each pane**: one line across its top with the path of the folder its shell is
+  in (`~/work/termite`), on a shade a little off the terminal's background. It follows `cd` and
+  can't be edited.
 - **New terminals open in your home folder** (`~`): new tabs, new panes, and the first pane
   when there is no saved session.
 - **The command list**: press ⌘ twice to open a short list of commands at the bottom of the
@@ -83,6 +86,7 @@ A window started with `-e` doesn't load or save the session.
 | ⌘V | Paste |
 | ⌘F | Find; then Enter or ↑ for an older match, ⇧Enter or ↓ for a newer one, Esc to close |
 | ⌘⌥ ← → ↑ ↓ | Move to the pane in that direction |
+| ⌃ ⌃ (Control twice) | Zoom the focused pane: it takes most of the window, the others shrink but stay visible; again to go back |
 | ⌘1 … ⌘8 | Go to that tab; ⌘9 goes to the last tab |
 | ⇧⌘[ and ⇧⌘] | Previous and next tab |
 | ⌘ ⌘ (press twice) | Open or close the command list |
@@ -196,7 +200,7 @@ Environment variables for testing and screenshots:
 | `TERMITE_SESSION=path` | Uses another session file |
 | `TERMITE_LOGS=folder` | Writes the activity and crash logs there |
 | `TERMITE_SETTINGS=path` | Uses another settings file (the Custom theme file goes next to it) |
-| `TERMITE_SCRIPT=trb` | Runs actions a second after launch: `t` new tab, `r` / `b` split right / below, `w` close the pane, `e` rename the tab, `1`–`9` go to a tab, `L` / `D` / `C` pick a theme, `m` open the theme menu, `f` open the find bar |
+| `TERMITE_SCRIPT=trb` | Runs actions a second after launch: `t` new tab, `r` / `b` split right / below, `w` close the pane, `z` zoom the focused pane, `e` rename the tab, `1`–`9` go to a tab, `L` / `D` / `C` pick a theme, `m` open the theme menu, `f` open the find bar |
 | `TERMITE_FIND=query` | What `f` in `TERMITE_SCRIPT` searches for |
 | `TERMITE_LIST=query` | Opens the command list at launch, with `query` typed |
 | `TERMITE_TRACE_KEYS=1` | Prints keyboard events to stderr |

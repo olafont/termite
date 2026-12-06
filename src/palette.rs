@@ -13,9 +13,12 @@ const TAP: f64 = 0.35;
 const BETWEEN_TAPS: f64 = 0.45;
 const PADDING: f32 = 8.0;
 
-/// Notices ⌘ pressed twice quickly on its own (no other key or click in between).
+/// Notices ⌘ (or, with `DoubleTap::control()`, Control) pressed twice quickly on its own (no
+/// other key or click in between).
 #[derive(Default)]
 pub struct DoubleTap {
+    /// Watch Control rather than ⌘.
+    control: bool,
     /// When ⌘ went down, while it is down and nothing else happened.
     down_at: Option<f64>,
     clean: bool,
@@ -23,14 +26,23 @@ pub struct DoubleTap {
 }
 
 impl DoubleTap {
+    /// Watches the Control key.
+    pub fn control() -> Self {
+        Self { control: true, ..Self::default() }
+    }
+
     /// Feeds one frame's events (all stamped `time`); true when this frame completes a double tap.
     pub fn update(&mut self, events: &[Event], time: f64) -> bool {
         let mut fired = false;
         for event in events {
             match event {
                 Event::ModifiersChanged(modifiers) => {
-                    let only_cmd = modifiers.mac_cmd && !modifiers.shift && !modifiers.alt && !modifiers.ctrl;
-                    if modifiers.mac_cmd {
+                    let (down, only_cmd) = if self.control {
+                        (modifiers.ctrl, modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd)
+                    } else {
+                        (modifiers.mac_cmd, modifiers.mac_cmd && !modifiers.shift && !modifiers.alt && !modifiers.ctrl)
+                    };
+                    if down {
                         if self.down_at.is_none() {
                             self.down_at = Some(time);
                             self.clean = only_cmd;
@@ -233,6 +245,26 @@ mod tests {
 
     fn key() -> Event {
         Event::Key { key: Key::C, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }
+    }
+
+    #[test]
+    fn the_control_watcher_fires_on_control_only() {
+        let ctrl = |down: bool| Event::ModifiersChanged(if down { Modifiers::CTRL } else { Modifiers::NONE });
+        let mut tap = DoubleTap::control();
+        assert!(!tap.update(&[ctrl(true)], 0.0));
+        assert!(!tap.update(&[ctrl(false)], 0.1));
+        assert!(!tap.update(&[ctrl(true)], 0.2));
+        assert!(tap.update(&[ctrl(false)], 0.3));
+        // ⌘ taps don't count, nor does Control+C.
+        let mut tap = DoubleTap::control();
+        assert!(!tap.update(&[cmd(true), cmd(false), cmd(true), cmd(false)], 0.0));
+        assert!(!tap.update(&[ctrl(true)], 1.0));
+        assert!(!tap.update(&[key(), ctrl(false)], 1.1));
+        assert!(!tap.update(&[ctrl(true)], 1.2));
+        assert!(!tap.update(&[ctrl(false)], 1.3), "the first tap had a key in it");
+        // And the ⌘ watcher ignores Control.
+        let mut tap = DoubleTap::default();
+        assert!(!tap.update(&[ctrl(true), ctrl(false), ctrl(true), ctrl(false)], 0.0));
     }
 
     #[test]

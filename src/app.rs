@@ -33,12 +33,17 @@ const FOCUS_KEYS: [Key; 4] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key
 
 /// A tab: panes sharing the window's space.
 struct Tab {
+    /// Names the tab for as long as it lives, wherever it is dragged (its place doesn't).
+    key: u64,
     /// The name the user gave it (double-click the tab); "untitled" until then.
     name: Option<String>,
     tree: Node,
     focused: PaneId,
     /// Where each pane was drawn last time, to move the focus with ⌘⌥ arrows.
     rects: Vec<(PaneId, Rect)>,
+    /// The focused pane takes most of the room, the others shrink but stay visible
+    /// (double-press Control to switch). Follows the focus to another pane.
+    zoomed: bool,
 }
 
 /// What a confirmed question closes.
@@ -75,6 +80,8 @@ pub struct App {
     /// The command list, when open (double-press ⌘).
     palette: Option<Palette>,
     double_tap: DoubleTap,
+    /// Double-press Control: the focused pane grows (`Tab::zoomed`).
+    control_tap: DoubleTap,
     /// Asked before closing a pane, tab or window that still runs a program.
     question: Option<Question>,
     /// The window may close: the user said so, or nothing was running.
@@ -149,6 +156,12 @@ fn custom_modified() -> Option<std::time::SystemTime> {
     std::fs::metadata(crate::theme::custom_path()?).ok()?.modified().ok()
 }
 
+/// A key for a new tab, never given before.
+fn next_tab_key() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The name of a tab the user hasn't named.
 const UNTITLED: &str = "untitled";
 
@@ -168,7 +181,7 @@ impl App {
     pub fn new(first: Pane, theme: Theme, persist: bool) -> Self {
         let mut app = Self::empty(theme, persist);
         app.panes.insert(1, first);
-        app.tabs.push(Tab { name: None, tree: Node::Pane(1), focused: 1, rects: Vec::new() });
+        app.tabs.push(Tab { key: next_tab_key(), name: None, tree: Node::Pane(1), focused: 1, rects: Vec::new(), zoomed: false });
         app.next_id = 2;
         app
     }
@@ -181,7 +194,7 @@ impl App {
             let mut ids = Vec::new();
             let tree = app.build(ctx, &tab.layout, &mut ids)?;
             let focused = ids.get(tab.focused).or(ids.first()).copied()?;
-            app.tabs.push(Tab { name: tab.name.clone(), tree, focused, rects: Vec::new() });
+            app.tabs.push(Tab { key: next_tab_key(), name: tab.name.clone(), tree, focused, rects: Vec::new(), zoomed: false });
         }
         if app.tabs.is_empty() {
             return None;
@@ -217,6 +230,7 @@ impl App {
             font_size: DEFAULT_FONT_SIZE,
             palette: std::env::var("TERMITE_LIST").ok().map(|query| Palette::with_query(&query)),
             double_tap: DoubleTap::default(),
+            control_tap: DoubleTap::control(),
             question: None,
             closing_window: false,
             stats: std::env::var_os("TERMITE_STATS").map(|_| FrameStats::default()),
@@ -407,7 +421,7 @@ impl App {
     /// Opens a new tab after the current one, in the home folder.
     fn new_tab(&mut self, ctx: &egui::Context) {
         let Some(id) = self.spawn(ctx) else { return };
-        self.tabs.insert(self.active + 1, Tab { name: None, tree: Node::Pane(id), focused: id, rects: Vec::new() });
+        self.tabs.insert(self.active + 1, Tab { key: next_tab_key(), name: None, tree: Node::Pane(id), focused: id, rects: Vec::new(), zoomed: false });
         self.select_tab(self.active + 1);
     }
 
@@ -421,6 +435,20 @@ impl App {
                 pane.title_changed = true; // the window's title follows
             }
         }
+    }
+
+    /// Moves the tab at `from` to `to`, the others shifting to make room; the shown tab stays
+    /// shown.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let shown = self.tabs[self.active].key;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|tab| tab.key == shown).unwrap_or(to);
+        self.renaming = None;
+        self.dirty = true;
     }
 
     /// The index of the tab that holds `pane`.
@@ -569,14 +597,17 @@ impl App {
         let tab = &mut self.tabs[self.active];
         let mut rects = Vec::new();
         let mut dividers = Vec::new();
-        tab.tree.layout(area, &mut rects, &mut dividers, &mut Vec::new());
+        let zoomed = tab.zoomed.then_some(tab.focused);
+        tab.tree.layout(area, zoomed, &mut rects, &mut dividers, &mut Vec::new());
 
         let several = rects.len() > 1;
         let keyboard = self.palette.is_none() && self.question.is_none() && self.renaming.is_none() && self.find.is_none();
         for &(id, rect) in &rects {
             let focused = id == tab.focused;
             let Some(pane) = self.panes.get_mut(&id) else { continue };
-            if pane.show(ui, rect, ui.make_persistent_id(("pane", id)), focused && keyboard) {
+            let (banner, body) = rect.split_top_bottom_at_y(rect.top() + crate::pane::BANNER_HEIGHT);
+            pane.show_banner(ui, banner);
+            if pane.show(ui, body, ui.make_persistent_id(("pane", id)), focused && keyboard) {
                 tab.focused = id;
                 pane.title_changed = true;
             }
@@ -605,6 +636,7 @@ impl App {
                     Direction::Below => (pointer.y - divider.area.top()) / divider.area.height(),
                 };
                 tab.tree.set_ratio(&divider.path, ratio);
+                tab.zoomed = false; // dragging a divider sizes the panes by hand again
             }
             if response.drag_stopped() {
                 self.dirty = true;
@@ -721,6 +753,14 @@ impl App {
         }
         if self.double_tap.update(&events, time) && self.question.is_none() && self.renaming.is_none() && self.find.is_none() {
             self.palette = if self.palette.is_some() { None } else { Some(Palette::default()) };
+        }
+        if self.control_tap.update(&events, time)
+            && self.question.is_none()
+            && self.renaming.is_none()
+            && let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.tree.panes().len() > 1
+        {
+            tab.zoomed = !tab.zoomed;
         }
         let Some(palette) = &mut self.palette else { return };
         // Keys and text go to the list, not to the shell.
@@ -842,6 +882,7 @@ impl App {
                 'r' => self.new_pane(ctx, Direction::Right),
                 'b' => self.new_pane(ctx, Direction::Below),
                 'w' => self.request_close(Closing::Pane(self.focused())),
+                'z' => self.tabs[self.active].zoomed ^= true,
                 'e' => {
                     let text = self.tab_titles()[self.active].clone();
                     self.renaming = Some(window_bar::Rename { index: self.active, text, started: false });
@@ -977,7 +1018,11 @@ impl eframe::App for App {
                 agents: self.agents_on,
                 agents_error: self.agents_error.as_deref(),
             };
-            let response = window_bar::show(ui, bar, &titles, self.active, self.renaming.as_mut(), menu);
+            let keys: Vec<u64> = self.tabs.iter().map(|tab| tab.key).collect();
+            let response = window_bar::show(ui, bar, &titles, &keys, self.active, self.renaming.as_mut(), menu);
+            if let Some((from, to)) = response.moved {
+                self.move_tab(from, to);
+            }
             if let Some(choice) = response.theme {
                 self.choose_theme(choice);
             }
@@ -1081,4 +1126,27 @@ impl eframe::App for App {
 /// The home folder (~), where new terminals start.
 pub fn home() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME").map(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_tab_takes_its_new_place_and_the_shown_tab_stays_shown() {
+        let mut app = App::empty(Theme::LIGHT, false);
+        for name in ["a", "b", "c", "d"] {
+            app.tabs.push(Tab { key: next_tab_key(), name: Some(name.into()), tree: Node::Pane(1), focused: 1, rects: Vec::new(), zoomed: false });
+        }
+        let names = |app: &App| app.tabs.iter().map(|tab| tab.name.clone().unwrap()).collect::<Vec<_>>().join("");
+        app.active = 2; // "c" shown
+        app.move_tab(0, 3);
+        assert_eq!(names(&app), "bcda");
+        assert_eq!(app.tabs[app.active].name.as_deref(), Some("c"));
+        app.move_tab(app.active, 0); // drag the shown tab to the front
+        assert_eq!(names(&app), "cbda");
+        assert_eq!(app.active, 0);
+        app.move_tab(1, 9); // out of range: nothing moves
+        assert_eq!(names(&app), "cbda");
+    }
 }
