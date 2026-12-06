@@ -161,6 +161,10 @@ fn tab(ui: &mut Ui, rect: Rect, title: &str, active: bool, key: u64) -> (TabClic
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
     if response.drag_started() && !active {
+        // Selected and, already, moved: `App::select_and_move_tab` selects first, by the place
+        // the tab had when pressed. Still painted (`tab_click` draws it); no click ends on the
+        // frame a drag starts.
+        let _ = tab_click(ui, rect, title, active, &response, &close);
         return (TabClick::Select, dragged);
     }
     let click = tab_click(ui, rect, title, active, &response, &close);
@@ -301,8 +305,8 @@ mod tests {
     use egui::{Event, PointerButton, RawInput, ViewportCommand, ViewportId};
 
     /// Drags from `from` to `to` over a bar with tabs a, b, c (a shown); the moves the bar
-    /// asked for, and whether it asked to move the window.
-    fn drag(from: Pos2, to: Pos2) -> (Vec<(usize, usize)>, bool) {
+    /// asked for, whether it asked to move the window, the tabs' order after, and the one shown.
+    fn drag(from: Pos2, to: Pos2) -> (Vec<(usize, usize)>, bool, String, String) {
         let ctx = egui::Context::default();
         let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
         let mut frames = vec![vec![Event::PointerMoved(from)], vec![button(from, true)]];
@@ -325,31 +329,48 @@ mod tests {
                 let bar = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, title_bar::HEIGHT));
                 let theme = ThemeMenu { current: Choice::Light, error: None, open: false, agents: false, agents_error: None };
                 let response = show(ui, bar, &titles, &keys, active, None, theme);
+                // In the order `App::select_and_move_tab` applies them: the selection, then the
+                // move (the shown tab followed by its key, as `App::move_tab` does).
                 if let Some(index) = response.select {
                     active = index;
                 }
                 if let Some((from, to)) = response.moved {
                     moves.push((from, to));
+                    let shown = keys[active];
                     let title = titles.remove(from);
                     titles.insert(to, title);
                     let key = keys.remove(from);
                     keys.insert(to, key);
-                    active = to;
+                    active = keys.iter().position(|key| *key == shown).unwrap();
                 }
             });
             output.textures_delta.clear();
             let commands = output.viewport_output.remove(&ViewportId::ROOT).map(|viewport| viewport.commands).unwrap_or_default();
             window |= commands.iter().any(|command| matches!(command, ViewportCommand::StartDrag));
         }
-        (moves, window)
+        let shown = titles[active].clone();
+        (moves, window, titles.concat(), shown)
     }
 
     #[test]
     fn dragging_a_tab_moves_it() {
         let y = title_bar::HEIGHT / 2.0;
         let start = title_bar::TRAFFIC_LIGHTS + 30.0;
-        let (moves, window) = drag(pos2(start, y), pos2(start + 2.5 * (TAB_MAX_WIDTH + 4.0), y));
+        let (moves, window, order, shown) = drag(pos2(start, y), pos2(start + 2.5 * (TAB_MAX_WIDTH + 4.0), y));
         assert!(!window, "the window must not move");
         assert_eq!(moves.last().map(|(_, to)| *to), Some(2), "moves: {moves:?}");
+        assert_eq!((order.as_str(), shown.as_str()), ("bca", "a"));
+    }
+
+    #[test]
+    fn a_tab_dragged_from_near_its_edge_is_the_one_shown() {
+        // Pressed just inside b's right edge: the drag starts past it, in c's place, on the
+        // frame that also selects b (not shown). The bar must ask for both at once without
+        // losing the drag. (Which tab is then shown depends on the order `App` applies them
+        // in: `app::tests::a_tab_selected_and_moved_in_one_frame_is_the_one_shown`.)
+        let y = title_bar::HEIGHT / 2.0;
+        let b_right = title_bar::TRAFFIC_LIGHTS + 2.0 * TAB_MAX_WIDTH + 4.0;
+        let (moves, _, order, shown) = drag(pos2(b_right - 3.0, y), pos2(b_right + 100.0, y));
+        assert_eq!((order.as_str(), shown.as_str()), ("acb", "b"), "moves: {moves:?}");
     }
 }

@@ -451,6 +451,17 @@ impl App {
         self.dirty = true;
     }
 
+    /// A tab picked in the bar, then dragged (both can come in one frame, when a drag starts on
+    /// a tab not shown): the selection names the tab by the place it had, so it goes first.
+    fn select_and_move_tab(&mut self, select: Option<usize>, moved: Option<(usize, usize)>) {
+        if let Some(index) = select {
+            self.select_tab(index);
+        }
+        if let Some((from, to)) = moved {
+            self.move_tab(from, to);
+        }
+    }
+
     /// The index of the tab that holds `pane`.
     fn tab_holding(&self, pane: PaneId) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.tree.panes().contains(&pane))
@@ -497,6 +508,9 @@ impl App {
                     return;
                 }
                 self.panes.remove(&id);
+                if tab.tree.panes().len() < 2 {
+                    tab.zoomed = false; // nothing left to shrink, and double-Control is off
+                }
                 if tab.focused == id {
                     // The focus goes to the pane that takes the closed one's place.
                     let center = tab.rects.iter().find(|(pane, _)| *pane == id).map(|(_, rect)| rect.center());
@@ -1020,9 +1034,7 @@ impl eframe::App for App {
             };
             let keys: Vec<u64> = self.tabs.iter().map(|tab| tab.key).collect();
             let response = window_bar::show(ui, bar, &titles, &keys, self.active, self.renaming.as_mut(), menu);
-            if let Some((from, to)) = response.moved {
-                self.move_tab(from, to);
-            }
+            self.select_and_move_tab(response.select, response.moved);
             if let Some(choice) = response.theme {
                 self.choose_theme(choice);
             }
@@ -1058,9 +1070,6 @@ impl eframe::App for App {
             }
             if response.new_tab {
                 self.new_tab(&ctx);
-            }
-            if let Some(index) = response.select {
-                self.select_tab(index);
             }
             if let Some(tab) = response.close.and_then(|index| self.tabs.get(index)) {
                 self.request_close(Closing::Tab(tab.focused));
@@ -1148,5 +1157,29 @@ mod tests {
         assert_eq!(app.active, 0);
         app.move_tab(1, 9); // out of range: nothing moves
         assert_eq!(names(&app), "cbda");
+    }
+
+    #[test]
+    fn a_tab_selected_and_moved_in_one_frame_is_the_one_shown() {
+        let mut app = App::empty(Theme::LIGHT, false);
+        for name in ["a", "b", "c"] {
+            app.tabs.push(Tab { key: next_tab_key(), name: Some(name.into()), tree: Node::Pane(1), focused: 1, rects: Vec::new(), zoomed: false });
+        }
+        app.select_and_move_tab(Some(1), Some((1, 2))); // b pressed while a shown, dragged past c
+        let names = app.tabs.iter().map(|tab| tab.name.clone().unwrap()).collect::<String>();
+        assert_eq!((names.as_str(), app.tabs[app.active].name.as_deref()), ("acb", Some("b")));
+    }
+
+    #[test]
+    fn the_zoom_ends_when_one_pane_is_left() {
+        // With one pane, double-Control is ignored: a zoom left on could not be turned off, and
+        // the next split would open with the new pane squeezed.
+        let mut app = App::empty(Theme::LIGHT, false);
+        let mut tree = Node::Pane(1);
+        tree.split(1, 2, Direction::Right);
+        app.tabs.push(Tab { key: next_tab_key(), name: None, tree, focused: 1, rects: Vec::new(), zoomed: true });
+        app.close(Closing::Pane(2));
+        assert_eq!(app.tabs[0].tree.panes(), vec![1]);
+        assert!(!app.tabs[0].zoomed);
     }
 }

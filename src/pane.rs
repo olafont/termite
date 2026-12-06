@@ -247,12 +247,18 @@ impl Pane {
     /// background a shade off the terminal's. Not editable. The folder is looked up at most
     /// twice a second, to keep frames cheap.
     pub fn show_banner(&mut self, ui: &Ui, rect: Rect) {
+        const EVERY: std::time::Duration = std::time::Duration::from_millis(500);
         let now = std::time::Instant::now();
-        let stale = self.folder.as_ref().is_none_or(|(at, _)| now.duration_since(*at) > std::time::Duration::from_millis(500));
-        if stale {
-            self.folder = Some((now, folder_name(self.cwd())));
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-        }
+        let looked_up = match &self.folder {
+            Some((at, _)) if now.duration_since(*at) < EVERY => *at,
+            _ => {
+                self.folder = Some((now, folder_name(self.cwd())));
+                now
+            }
+        };
+        // Asked on every frame: egui drops a delayed repaint when another frame comes first (the
+        // shell's output right after a `cd`), and the banner would keep the old folder.
+        ui.ctx().request_repaint_after((looked_up + EVERY).saturating_duration_since(now));
         let theme = self.view.theme();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, banner_color(theme.foreground, theme.background));
@@ -814,6 +820,30 @@ mod tests {
         let pane = Pane::spawn(&ctx, Some(command), None, Theme::LIGHT, 13.0).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(700));
         assert_eq!(pane.cwd(), Some(PathBuf::from("/usr/share")));
+    }
+
+    #[test]
+    fn the_banner_keeps_asking_for_its_next_look_up() {
+        // egui forgets a delayed repaint once another frame runs, and the shell's output brings
+        // one right after a `cd`: every frame must ask again, or the banner shows the old folder
+        // until something else happens.
+        let shell = egui::Context::default(); // the pane's own repaints go here, not to `ui`
+        let command = ["/bin/sh", "-c", "sleep 3"].map(String::from).to_vec();
+        let mut pane = Pane::spawn(&shell, Some(command), None, Theme::LIGHT, 13.0).unwrap();
+        let ctx = egui::Context::default();
+        let mut frame = |time: f64| {
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| pane.show_banner(ui, Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, BANNER_HEIGHT))));
+            output.textures_delta.clear();
+            output.viewport_output.remove(&egui::ViewportId::ROOT).unwrap().repaint_delay
+        };
+        // egui's first two frames repaint at once whatever is asked; the folder is looked up
+        // in the first, and the third is one between look-ups.
+        frame(0.0);
+        frame(0.1);
+        let delay = frame(0.2);
+        assert!(delay <= std::time::Duration::from_millis(500), "a frame between look-ups must ask for the next one");
+        assert!(delay > std::time::Duration::ZERO, "but not repaint without pause");
     }
 
     #[test]
