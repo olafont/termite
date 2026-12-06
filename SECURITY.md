@@ -38,14 +38,16 @@ a pasted line ending in a newline runs.
 
 All in your home folder, readable by you:
 
-- `~/Library/Application Support/Termite/session.json`: tab names, how they are split and
-  each pane's folder (no output, no commands, no history);
+- `~/Library/Application Support/Termite/session.json`: tab names, how they are split, each
+  pane's folder and text size (no output, no commands, no history);
   `session-previous.json` and `session-unreadable.json` next to it, when set aside;
-- `settings.json` and `custom-theme.json` in the same folder;
+- `settings.json` (the theme, and whether agents may connect) and `custom-theme.json` in the
+  same folder;
 - `~/Library/Logs/Termite/termite.log`: when Termite starts, restores, closes and quits;
   `crash-<date>.log` files with a backtrace if it crashes.
 
-Termite sends nothing over the network.
+Termite sends nothing over the network. The only port it opens is the agents' one
+(`127.0.0.1:47824`, below), and only while **Let agents connect** is ticked.
 
 ## Environment
 
@@ -66,7 +68,8 @@ is noted in `termite.log`.
 ## The app
 
 `scripts/bundle.sh` signs Termite.app with a Developer ID and the hardened runtime when one is
-in the keychain. `scripts/bundle.sh --notarize` also has Apple notarize it, so Gatekeeper opens it on any Mac without asking.
+in the keychain. `scripts/bundle.sh --notarize` also has Apple notarize it and staples the
+ticket, so Gatekeeper opens it on any Mac without asking, even offline.
 
 ## Reporting a problem
 

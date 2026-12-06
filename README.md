@@ -10,8 +10,14 @@ Its goals, in order: **speed**, **simplicity**, **a clean interface**.
 
 - **Tabs** in the window bar. A new tab is "untitled" until you double-click it to give it a
   name. Drag a tab to put it somewhere else; the order is saved with the session.
+- **Reopen a closed tab** with ⇧⌘T: it comes back where it was, with its name, splits and
+  folders.
 - **Split panes**: split any pane to the right or below, drag the line between two panes to
   resize them, click a pane or use the keyboard to move between them.
+- **Zoom a pane**: press Control twice and the focused pane takes most of the window while the
+  others shrink but stay visible; press it twice again to go back.
+- **A text size per pane**: ⌘+ and ⌘− change the pane you are in, and each pane keeps its size
+  across launches.
 - **A banner on each pane**: one line across its top with the path of the folder its shell is
   in (`~/work/termite`), on a shade a little off the terminal's background. It follows `cd` and
   can't be edited.
@@ -19,9 +25,9 @@ Its goals, in order: **speed**, **simplicity**, **a clean interface**.
   when there is no saved session.
 - **The command list**: press ⌘ twice to open a short list of commands at the bottom of the
   pane, like the slash commands in Claude Code.
-- **Your session comes back**: tabs, their names, the splits and their sizes, each pane's folder
-  and the window's size and place are restored at the next launch, with a new shell in each
-  folder.
+- **Your session comes back**: tabs in their order, their names, the splits and their sizes,
+  each pane's folder and text size, and the window's size and place are restored at the next
+  launch, with a new shell in each folder.
 - **No lost work by accident**: closing a pane, tab or window where a program is still running
   (vim, ssh, a build…) asks first. A shell waiting at its prompt closes without asking.
 - **Light, Dark and Custom themes**, from the theme button in the window bar. Until you pick
@@ -35,6 +41,8 @@ Its goals, in order: **speed**, **simplicity**, **a clean interface**.
   [SECURITY.md](SECURITY.md)).
 - **The mouse in programs** that ask for it (vim, htop, tmux, less with mouse support): clicks,
   drags and the wheel go to the program. Hold ⇧ to select text instead.
+- **Agents can work in it** if you let them: Claude Code and other MCP clients can list, read
+  and type into panes (see [Agents](#agents-mcp)). Off until you turn it on.
 - **A full xterm-style terminal** (the [alacritty_terminal](https://crates.io/crates/alacritty_terminal)
   engine): 256 colours and true colour, bold and italic, the alternate screen for full-screen
   programs, bracketed paste, window titles, wide characters (CJK, emoji).
@@ -98,9 +106,10 @@ A window started with `-e` doesn't load or save the session.
 | ⌘⌥P | Show or hide the frame-time overlay |
 
 With the mouse: drag to select (double-click a word, triple-click a line; hold ⇧ in programs
-that use the mouse), ⌘-click a link to open it, click **+** for a new tab, the two icons at the right of the bar for a new pane
-to the right or below, a tab's **×** (or a middle click) to close it, and double-click a tab to
-rename it (Enter keeps the name, Esc cancels).
+that use the mouse), ⌘-click a link to open it, click **+** for a new tab and the two icons at
+the right of the bar for a new pane to the right or below. On a tab: click to show it, drag it
+to move it, double-click to rename it (Enter keeps the name, Esc cancels), and click its **×**
+(or middle-click it) to close it.
 
 ## The command list
 
@@ -116,9 +125,10 @@ To add a command, add an entry to `COMMANDS` in `src/commands.rs`.
 
 ## Themes
 
-The theme button (the half-filled circle at the right of the window bar) opens a menu with
+The theme button (the half-filled circle ◐ at the right of the window bar) opens a menu with
 **Light**, **Dark** and **Custom**. The choice applies to every pane at once and is kept in
-`~/Library/Application Support/Termite/settings.json`.
+`~/Library/Application Support/Termite/settings.json`, with the **Let agents connect** setting
+of the same menu.
 
 **Edit custom colours…** opens the Custom theme's file, `custom-theme.json` in the same folder,
 in RustyText (or your default text editor). The first time, it starts as a copy of the theme you
@@ -129,15 +139,17 @@ the file has a mistake, the theme menu says what it is.
 
 ## The saved session
 
-The session is kept in `~/Library/Application Support/Termite/session.json`. It is saved when
-tabs, panes, splits or names change, every 30 seconds while you use Termite, and when you close
-the window. Closing the last tab quits Termite, and the next launch starts with a single pane; the
+The session is kept in `~/Library/Application Support/Termite/session.json`: the tabs in their
+order with their names, how each is split, and each pane's folder and text size. It is saved
+when any of these change, every 30 seconds while you use Termite, and when you close the
+window. Closing the last tab quits Termite, and the next launch starts with a single pane; the
 session isn't lost, though: it is kept as `session-previous.json`, and renaming it back to
 `session.json` brings it back. A session that can't be read is kept as
 `session-unreadable.json`.
 
 Programs that were running and what was on screen are not restored: each pane gets a new shell
-in its folder, or in ~ if that folder no longer exists.
+in its folder, or in ~ if that folder no longer exists. The closed tabs that ⇧⌘T can reopen
+are kept only until Termite quits.
 
 ## When something goes wrong
 
@@ -169,8 +181,10 @@ claude mcp add --scope user --transport http termite http://127.0.0.1:47824/mcp
 | `focus_pane` | Shows a pane and gives it the focus |
 | `close_pane` | Closes a pane; if a program runs there, asks you first |
 
-Everything an agent does shows in the window as it happens. Typing into a shell means running
-commands as you: tick the box only while you want an agent to work in Termite.
+Start a new Claude Code session after ticking the box: sessions already running don't see a
+server that wasn't there when they started. Everything an agent does shows in the window as it
+happens. Typing into a shell means running commands as you: tick the box only while you want an
+agent to work in Termite.
 
 ## Security
 
@@ -190,6 +204,7 @@ links), which links open, how pasting is protected, and which files Termite writ
 ```sh
 cargo test                                  # unit tests
 cargo clippy --all-targets                  # lints
+scripts/bundle.sh --notarize --install      # signed, notarized app in /Applications
 cargo run --release --example bench         # parser speed, alacritty_terminal vs vt100
 scripts/render-icon.sh                      # assets/icon.svg -> icon.png (needs Google Chrome)
 ```

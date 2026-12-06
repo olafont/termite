@@ -20,8 +20,9 @@ In:
 Out (non-goals, to keep it simple):
 
 - No ribbon, no side panels, no status bar, no toolbars: the window is terminals.
-- No profiles system, triggers, scripting API, tmux integration, shell integration marks,
-  password manager, instant replay, hotkey window, inline images, AI features.
+- No profiles system, triggers, tmux integration, shell integration marks, password manager,
+  instant replay, hotkey window, inline images. (One exception came later: agents can work in
+  panes over MCP, off by default; see §9.)
 - No ligatures, no plugin system, no multiple windows in v1 (one window, many tabs).
 - No Windows or Linux build in v1 (the code stays portable, but only macOS is tested).
 
@@ -76,9 +77,12 @@ Decisions that get there:
 | --- | --- |
 | `eframe` / `egui` 0.38 | window, chrome, painting (wgpu backend) |
 | `alacritty_terminal` 0.26 | VT parser, grid, scrollback, selection, search, PTY |
-| `arboard` | clipboard |
-| `serde` + `serde_json` | settings and session file |
-| `objc2` (macOS) | window bar integration, as in RustyText |
+| `serde` + `serde_json` | settings, session file, MCP messages |
+| `libc` | the shell's folder and program (`proc_pidinfo`), signals, time |
+| `raw-window-handle` | the macOS window, to stop it moving from the bar's strip |
+
+As built: the clipboard goes through egui (no `arboard`), and the window bar needs no `objc2`
+(one `setMovable:` message sent through the Objective-C runtime directly).
 
 Fonts: IBM Plex Sans + IBM Plex Mono, bundled with `OFL.txt`. RustyText registers static
 per-weight TTFs (Regular, Medium, SemiBold, Bold) rather than the variable file named in
@@ -92,6 +96,12 @@ key-to-bytes mapping from `terminal.rs` as a starting point.
 
 The ribbon, side panel, bottom card and view toolbar of `~/work/CLAUDE.md` are left out on
 purpose: this app is terminals.
+
+As built (2026-12-06), the window differs from the plan below in these ways: the bar's right
+end holds a theme menu ◐ (Light, Dark, Custom, Let agents connect) and the two split buttons,
+not a ⚙; there is no settings window, no macOS app menu entries and no right-click menu yet;
+each pane has a one-line banner with its folder's path; a pane zooms with a double press of
+Control (not ⌘⇧↩); tabs are named by the user ("untitled" until then), not after the shell.
 
 - **Window bar** (34 pt, navy, as in CLAUDE.md, replacing the macOS title bar): traffic lights,
   then **the tabs** (title from the shell or the running command, × on hover, + for a new one),
@@ -156,8 +166,13 @@ purpose: this app is terminals.
 ## 8. Decisions
 
 - No ribbon, no side panels, no status bar or toolbars: just terminals under a window bar.
+  The one strip added since: each pane's folder banner, asked for by the user.
 - Themes: Light (default), Dark, Custom.
 - Licence: MIT.
+- New tabs and panes open in ~, not in the focused pane's folder.
+- Tab names are labels the user gives; they don't follow the shell or its title.
+- Agents (MCP) are allowed only when ticked in the ◐ menu.
+- Each pane has its own text size, saved with the session.
 
 ## 9. Status
 
