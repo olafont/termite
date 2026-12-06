@@ -62,7 +62,13 @@ output arrives, and never redraws when nothing changes.
 
 ## Install
 
-You need macOS and a recent Rust (edition 2024, so Rust 1.85 or later).
+**Download it**: get `Termite-<version>-macos-arm64.zip` from the
+[latest release](https://github.com/olafont/termite/releases/latest), unzip it and move
+**Termite.app** to Applications. It is signed and notarized by Apple, so it opens without a
+warning. It runs on Apple Silicon Macs with macOS 11 or later.
+
+**Or build it** from the source. You need macOS and a recent Rust (edition 2024, so Rust 1.85
+or later).
 
 ```sh
 git clone https://github.com/olafont/termite.git
