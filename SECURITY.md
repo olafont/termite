@@ -66,7 +66,7 @@ is noted in `termite.log`.
 ## The app
 
 `scripts/bundle.sh` signs Termite.app with a Developer ID and the hardened runtime when one is
-in the keychain. It isn't notarized, so on another Mac Gatekeeper asks before the first launch.
+in the keychain. `scripts/bundle.sh --notarize` also has Apple notarize it, so Gatekeeper opens it on any Mac without asking.
 
 ## Reporting a problem
 

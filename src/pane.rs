@@ -279,6 +279,11 @@ impl Pane {
         self.view.set_theme(theme);
     }
 
+    /// This pane's text size, in points (each pane has its own: ⌘+ / ⌘− / ⌘0).
+    pub fn font_size(&self) -> f32 {
+        self.view.font_size()
+    }
+
     pub fn set_font_size(&mut self, size: f32) {
         self.view.set_font_size(size);
     }

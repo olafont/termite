@@ -25,6 +25,7 @@ const SPLIT_RIGHT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, 
 const SPLIT_BELOW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::D);
 const CLOSE_PANE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
 const NEW_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+const REOPEN_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
 const NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::CloseBracket);
 const PREVIOUS_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::OpenBracket);
 const TAB_KEYS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
@@ -76,10 +77,11 @@ pub struct App {
     active: usize,
     next_id: PaneId,
     theme: Theme,
-    font_size: f32,
     /// The command list, when open (double-press ⌘).
     palette: Option<Palette>,
     double_tap: DoubleTap,
+    /// Tabs closed since launch, newest last, for ⇧⌘T: where each was and what it held.
+    closed_tabs: Vec<(usize, SavedTab)>,
     /// Double-press Control: the focused pane grows (`Tab::zoomed`).
     control_tap: DoubleTap,
     /// Asked before closing a pane, tab or window that still runs a program.
@@ -162,6 +164,13 @@ fn next_tab_key() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The smallest and largest text sizes ⌘− and ⌘+ go to.
+const MIN_FONT_SIZE: f32 = 8.0;
+const MAX_FONT_SIZE: f32 = 36.0;
+
+/// How many closed tabs ⇧⌘T can bring back.
+const CLOSED_TABS_KEPT: usize = 10;
+
 /// The name of a tab the user hasn't named.
 const UNTITLED: &str = "untitled";
 
@@ -205,9 +214,11 @@ impl App {
 
     fn build(&mut self, ctx: &egui::Context, saved: &SavedNode, ids: &mut Vec<PaneId>) -> Option<Node> {
         Some(match saved {
-            SavedNode::Pane { cwd } => {
+            SavedNode::Pane { cwd, font_size } => {
                 // A folder that is gone gives ~, as a new pane would.
-                let id = self.spawn_in(ctx, cwd.clone().filter(|cwd| cwd.is_dir()).or_else(home))?;
+                let cwd = cwd.clone().filter(|cwd| cwd.is_dir()).or_else(home);
+                let size = font_size.filter(|size| (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(size)).unwrap_or(DEFAULT_FONT_SIZE);
+                let id = self.spawn_sized(ctx, cwd, size)?;
                 ids.push(id);
                 Node::Pane(id)
             }
@@ -227,9 +238,9 @@ impl App {
             active: 0,
             next_id: 1,
             theme,
-            font_size: DEFAULT_FONT_SIZE,
             palette: std::env::var("TERMITE_LIST").ok().map(|query| Palette::with_query(&query)),
             double_tap: DoubleTap::default(),
+            closed_tabs: Vec::new(),
             control_tap: DoubleTap::control(),
             question: None,
             closing_window: false,
@@ -286,8 +297,8 @@ impl App {
         }
     }
 
-    /// Writes the settings: whether agents may connect and, if given, the theme picked (left
-    /// as it was otherwise, so a theme never picked keeps following macOS).
+    /// Writes the settings: whether agents may connect and, if given, the theme
+    /// picked (left as it was otherwise, so a theme never picked keeps following macOS).
     fn save_settings(&self, theme: Option<Choice>) {
         let mut settings = session::load_settings();
         if theme.is_some() {
@@ -335,7 +346,10 @@ impl App {
 
     fn saved_node(&self, node: &Node) -> SavedNode {
         match node {
-            Node::Pane(id) => SavedNode::Pane { cwd: self.panes.get(id).and_then(Pane::cwd) },
+            Node::Pane(id) => SavedNode::Pane {
+                cwd: self.panes.get(id).and_then(Pane::cwd),
+                font_size: self.panes.get(id).map(Pane::font_size).filter(|size| *size != DEFAULT_FONT_SIZE),
+            },
             Node::Split { direction, ratio, first, second } => SavedNode::Split {
                 direction: *direction,
                 ratio: *ratio,
@@ -393,8 +407,13 @@ impl App {
     }
 
     fn spawn_in(&mut self, ctx: &egui::Context, cwd: Option<std::path::PathBuf>) -> Option<PaneId> {
+        self.spawn_sized(ctx, cwd, DEFAULT_FONT_SIZE)
+    }
+
+    /// A new shell in `cwd`, its text at `size` points.
+    fn spawn_sized(&mut self, ctx: &egui::Context, cwd: Option<std::path::PathBuf>, size: f32) -> Option<PaneId> {
         self.dirty = true;
-        match Pane::spawn(ctx, None, cwd, self.theme.clone(), self.font_size) {
+        match Pane::spawn(ctx, None, cwd, self.theme.clone(), size) {
             Ok(pane) => {
                 let id = self.next_id;
                 self.next_id += 1;
@@ -435,6 +454,19 @@ impl App {
                 pane.title_changed = true; // the window's title follows
             }
         }
+    }
+
+    /// Opens the tab closed last (⇧⌘T) where it was, with its name, splits and folders, each
+    /// pane with a new shell.
+    fn reopen_tab(&mut self, ctx: &egui::Context) {
+        let Some((index, saved)) = self.closed_tabs.pop() else { return };
+        let mut ids = Vec::new();
+        let Some(tree) = self.build(ctx, &saved.layout, &mut ids) else { return };
+        let Some(focused) = ids.get(saved.focused).or(ids.first()).copied() else { return };
+        let at = index.min(self.tabs.len());
+        self.tabs.insert(at, Tab { key: next_tab_key(), name: saved.name, tree, focused, rects: Vec::new(), zoomed: false });
+        self.select_tab(at);
+        crate::crash::note(&format!("reopened a closed tab ({} pane(s))", ids.len()));
     }
 
     /// Moves the tab at `from` to `to`, the others shifting to make room; the shown tab stays
@@ -534,6 +566,18 @@ impl App {
                 let Some(index) = self.tab_holding(pane) else { return };
                 let tab = self.tabs.remove(index);
                 let panes = tab.tree.panes();
+                // Kept for ⇧⌘T, while its panes can still say which folder they were in.
+                if !self.tabs.is_empty() {
+                    let saved = SavedTab {
+                        name: tab.name.clone(),
+                        layout: self.saved_node(&tab.tree),
+                        focused: panes.iter().position(|id| *id == tab.focused).unwrap_or(0),
+                    };
+                    self.closed_tabs.push((index, saved));
+                    if self.closed_tabs.len() > CLOSED_TABS_KEPT {
+                        self.closed_tabs.remove(0);
+                    }
+                }
                 if self.tabs.is_empty() {
                     // Closed down to nothing: the next launch starts afresh, but the session is
                     // kept aside in case this wasn't meant.
@@ -809,19 +853,21 @@ impl App {
             split: Option<Direction>,
             close: bool,
             new_tab: bool,
+            reopen: bool,
             tab: Option<usize>,
             step: i32,
             focus: Option<Key>,
             find: bool,
         }
         let mut asked = Asked::default();
-        let size = self.font_size;
+        // Each pane has its own size: the keys change the focused one's.
+        let size = self.focused_pane().map_or(DEFAULT_FONT_SIZE, Pane::font_size);
         ctx.input_mut(|input| {
             if ZOOM_IN.iter().any(|shortcut| input.consume_shortcut(shortcut)) {
-                asked.zoom = Some((size + 1.0).min(36.0));
+                asked.zoom = Some((size + 1.0).min(MAX_FONT_SIZE));
             }
             if input.consume_shortcut(&ZOOM_OUT) {
-                asked.zoom = Some((size - 1.0).max(8.0));
+                asked.zoom = Some((size - 1.0).max(MIN_FONT_SIZE));
             }
             if input.consume_shortcut(&ZOOM_RESET) {
                 asked.zoom = Some(DEFAULT_FONT_SIZE);
@@ -837,7 +883,12 @@ impl App {
             }
             asked.close = input.consume_shortcut(&CLOSE_PANE);
             asked.find = input.consume_shortcut(&FIND);
-            asked.new_tab = input.consume_shortcut(&NEW_TAB);
+            // ⇧⌘T first: ⌘T would also match it.
+            if input.consume_shortcut(&REOPEN_TAB) {
+                asked.reopen = true;
+            } else {
+                asked.new_tab = input.consume_shortcut(&NEW_TAB);
+            }
             if input.consume_shortcut(&NEXT_TAB) {
                 asked.step = 1;
             } else if input.consume_shortcut(&PREVIOUS_TAB) {
@@ -848,10 +899,14 @@ impl App {
             asked.focus = FOCUS_KEYS.into_iter().find(|key| input.consume_shortcut(&KeyboardShortcut::new(move_focus, *key)));
         });
         if let Some(size) = asked.zoom {
-            self.font_size = size;
-            for pane in self.panes.values_mut() {
+            let focused = self.focused();
+            if let Some(pane) = self.panes.get_mut(&focused) {
                 pane.set_font_size(size);
             }
+            self.dirty = true; // saved with the session, so it comes back at the next launch
+        }
+        if asked.reopen {
+            self.reopen_tab(ctx);
         }
         if let Some(direction) = asked.split {
             self.new_pane(ctx, direction);
@@ -897,6 +952,14 @@ impl App {
                 'b' => self.new_pane(ctx, Direction::Below),
                 'w' => self.request_close(Closing::Pane(self.focused())),
                 'z' => self.tabs[self.active].zoomed ^= true,
+                'T' => self.reopen_tab(ctx),
+                '+' => {
+                    let focused = self.focused();
+                    if let Some(pane) = self.panes.get_mut(&focused) {
+                        pane.set_font_size(pane.font_size() + 1.0);
+                    }
+                    self.dirty = true;
+                }
                 'e' => {
                     let text = self.tab_titles()[self.active].clone();
                     self.renaming = Some(window_bar::Rename { index: self.active, text, started: false });
@@ -1083,19 +1146,20 @@ impl eframe::App for App {
         self.show_panes(ui, area);
 
         let cell = self.focused_pane().map(|pane| pane.view().cell()).unwrap_or_default();
+        let font_size = self.focused_pane().map_or(DEFAULT_FONT_SIZE, Pane::font_size);
         if let Some(question) = &self.question {
             let over = if question.closing == Closing::Window { Some(area) } else { self.focused_rect() };
             if let Some(rect) = over {
-                palette::paint_question(ui.painter(), rect, &self.theme, self.font_size, cell, &question.question, &question.detail);
+                palette::paint_question(ui.painter(), rect, &self.theme, font_size, cell, &question.question, &question.detail);
             }
         } else if let Some(palette) = &self.palette
             && let Some(rect) = self.focused_rect()
         {
-            palette.paint(ui.painter(), rect, &self.theme, self.font_size, cell);
+            palette.paint(ui.painter(), rect, &self.theme, font_size, cell);
         } else if let Some(find) = &self.find
             && let Some(rect) = self.focused_rect()
         {
-            palette::paint_find(ui.painter(), rect, &self.theme, self.font_size, cell, &find.query, find.status.as_deref());
+            palette::paint_find(ui.painter(), rect, &self.theme, font_size, cell, &find.query, find.status.as_deref());
         }
 
         // The window's title (Mission Control, the Window menu) follows the focused pane.
@@ -1140,6 +1204,41 @@ pub fn home() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_tab_comes_back_with_its_name_splits_and_place() {
+        let ctx = egui::Context::default();
+        let mut app = App::empty(Theme::LIGHT, false);
+        let layout = SavedNode::Split {
+            direction: Direction::Below,
+            ratio: 0.3,
+            first: Box::new(SavedNode::Pane { cwd: Some("/usr".into()), font_size: Some(21.0) }),
+            second: Box::new(SavedNode::Pane { cwd: Some("/tmp".into()), font_size: None }),
+        };
+        for name in ["first", "split", "last"] {
+            let mut ids = Vec::new();
+            let tree = if name == "split" { app.build(&ctx, &layout, &mut ids).unwrap() } else { Node::Pane(app.spawn(&ctx).unwrap()) };
+            let focused = tree.panes()[0];
+            app.tabs.push(Tab { key: next_tab_key(), name: Some(name.into()), tree, focused, rects: Vec::new(), zoomed: false });
+        }
+        let pane = app.tabs[1].focused;
+        app.close(Closing::Tab(pane));
+        assert_eq!(app.tabs.len(), 2);
+        app.reopen_tab(&ctx);
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(app.active, 1, "back in its place, and shown");
+        let tab = &app.tabs[1];
+        assert_eq!(tab.name.as_deref(), Some("split"));
+        match &tab.tree {
+            Node::Split { direction: Direction::Below, ratio, .. } => assert_eq!(*ratio, 0.3),
+            other => panic!("not the split it had: {other:?}"),
+        }
+        let sizes: Vec<f32> = tab.tree.panes().iter().map(|id| app.panes[id].font_size()).collect();
+        assert_eq!(sizes, [21.0, DEFAULT_FONT_SIZE], "each pane keeps its own text size");
+        assert!(app.closed_tabs.is_empty());
+        app.reopen_tab(&ctx); // nothing left to reopen: nothing happens
+        assert_eq!(app.tabs.len(), 3);
+    }
 
     #[test]
     fn a_dragged_tab_takes_its_new_place_and_the_shown_tab_stays_shown() {

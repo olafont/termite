@@ -64,6 +64,9 @@ scripts/bundle.sh --install     # builds Termite.app and copies it to /Applicati
 
 Without `--install`, the app is left in `target/Termite.app`. It is signed with your Developer
 ID certificate if one is in your keychain, otherwise ad hoc (it then opens only on this Mac).
+`scripts/bundle.sh --notarize` also has Apple notarize it, so that other Macs open it without a
+warning; it needs the Developer ID certificate and a `notarytool` profile in the keychain
+(`NOTARY_PROFILE`, made with `xcrun notarytool store-credentials`).
 To run it without making the app: `cargo run --release`.
 
 To run a command instead of your login shell:
@@ -79,6 +82,7 @@ A window started with `-e` doesn't load or save the session.
 | Keys | What it does |
 | --- | --- |
 | ⌘T | New tab |
+| ⇧⌘T | Reopen the last closed tab, where it was, with its name, splits and folders (the last 10 can come back) |
 | ⌘D | New pane to the right |
 | ⇧⌘D | New pane below |
 | ⌘W | Close the pane (the tab closes with its last pane) |
@@ -90,7 +94,7 @@ A window started with `-e` doesn't load or save the session.
 | ⌘1 … ⌘8 | Go to that tab; ⌘9 goes to the last tab |
 | ⇧⌘[ and ⇧⌘] | Previous and next tab |
 | ⌘ ⌘ (press twice) | Open or close the command list |
-| ⌘+ / ⌘− / ⌘0 | Bigger text, smaller text, normal size (17 pt) |
+| ⌘+ / ⌘− / ⌘0 | Bigger text, smaller text, normal size (17 pt), in the focused pane: each pane has its own size, kept with the session |
 | ⌘⌥P | Show or hide the frame-time overlay |
 
 With the mouse: drag to select (double-click a word, triple-click a line; hold ⇧ in programs
@@ -177,8 +181,7 @@ links), which links open, how pasting is protected, and which files Termite writ
 ## Not there yet
 
 - Highlighting every match of a search at once (only the current one is shown)
-- Notarization of the app, for other Macs
-- Settings beyond the theme (font, font size at launch)
+- Settings beyond the theme (the font)
 
 `PLAN.md` has the full plan, the design decisions and the measurements.
 
@@ -200,7 +203,7 @@ Environment variables for testing and screenshots:
 | `TERMITE_SESSION=path` | Uses another session file |
 | `TERMITE_LOGS=folder` | Writes the activity and crash logs there |
 | `TERMITE_SETTINGS=path` | Uses another settings file (the Custom theme file goes next to it) |
-| `TERMITE_SCRIPT=trb` | Runs actions a second after launch: `t` new tab, `r` / `b` split right / below, `w` close the pane, `z` zoom the focused pane, `e` rename the tab, `1`–`9` go to a tab, `L` / `D` / `C` pick a theme, `m` open the theme menu, `f` open the find bar |
+| `TERMITE_SCRIPT=trb` | Runs actions a second after launch: `t` new tab, `r` / `b` split right / below, `w` close the pane, `T` reopen the last closed tab, `+` bigger text, `z` zoom the focused pane, `e` rename the tab, `1`–`9` go to a tab, `L` / `D` / `C` pick a theme, `m` open the theme menu, `f` open the find bar |
 | `TERMITE_FIND=query` | What `f` in `TERMITE_SCRIPT` searches for |
 | `TERMITE_LIST=query` | Opens the command list at launch, with `query` typed |
 | `TERMITE_TRACE_KEYS=1` | Prints keyboard events to stderr |

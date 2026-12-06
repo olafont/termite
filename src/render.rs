@@ -123,6 +123,10 @@ impl GridView {
         }
     }
 
+    pub fn font_size(&self) -> f32 {
+        self.font_size
+    }
+
     pub fn set_font_size(&mut self, size: f32) {
         if size != self.font_size {
             self.font_size = size;

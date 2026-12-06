@@ -2,6 +2,10 @@
 # Builds "Termite.app" and optionally installs it.
 #   scripts/bundle.sh             -> target/Termite.app
 #   scripts/bundle.sh --install   -> also copies it to /Applications
+#   scripts/bundle.sh --notarize  -> also has Apple notarize it, so other Macs open it without a
+#                                    warning (needs the Developer ID certificate and a notarytool
+#                                    profile in the keychain: NOTARY_PROFILE, default "rustytext";
+#                                    make one with `xcrun notarytool store-credentials`)
 #
 # Signing: with a "Developer ID Application" certificate in your keychain, the app is signed
 # with it (hardened runtime, timestamp); without one it is signed ad hoc, which only this Mac
@@ -14,9 +18,11 @@ cd "$(dirname "$0")/.."
 NAME="Termite"
 APP="target/$NAME.app"
 INSTALL=0
+NOTARIZE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --install) INSTALL=1 ;;
+        --notarize) NOTARIZE=1 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -74,8 +80,23 @@ if [ -n "$CODESIGN_IDENTITY" ] && [ "$CODESIGN_IDENTITY" != "-" ]; then
 else
     codesign --force --sign - "$APP"
     echo "Signed ad hoc (no Developer ID Application certificate in the keychain)"
+    if [ "$NOTARIZE" = 1 ]; then
+        echo "--notarize needs a Developer ID Application certificate" >&2
+        exit 1
+    fi
 fi
 codesign --verify --strict "$APP"
+
+if [ "$NOTARIZE" = 1 ]; then
+    # Apple checks a zip of the app; the ticket it issues is then stapled to the app itself, so
+    # that it opens without a warning even on a Mac that is offline.
+    ZIP="target/$NAME-notarize.zip"
+    ditto -c -k --keepParent "$APP" "$ZIP"
+    xcrun notarytool submit "$ZIP" --keychain-profile "${NOTARY_PROFILE:-rustytext}" --wait
+    rm -f "$ZIP"
+    xcrun stapler staple "$APP"
+    echo "Notarized $APP"
+fi
 echo "Built $APP"
 
 if [ "$INSTALL" = 1 ]; then

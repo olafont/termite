@@ -34,7 +34,12 @@ pub struct SavedTab {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub enum SavedNode {
-    Pane { cwd: Option<PathBuf> },
+    Pane {
+        cwd: Option<PathBuf>,
+        /// Its text size, when not the default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font_size: Option<f32>,
+    },
     Split { direction: Direction, ratio: f32, first: Box<SavedNode>, second: Box<SavedNode> },
 }
 
@@ -134,6 +139,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_session_from_before_text_sizes_still_reads() {
+        let text = r#"{"tabs":[{"name":null,"layout":{"Pane":{"cwd":"/tmp"}},"focused":0}],"active":0,"window":null}"#;
+        let session: Session = serde_json::from_str(text).unwrap();
+        assert_eq!(session.tabs[0].layout, SavedNode::Pane { cwd: Some("/tmp".into()), font_size: None });
+    }
+
+    #[test]
     fn a_session_reads_back_as_written() {
         let session = Session {
             tabs: vec![SavedTab {
@@ -141,8 +153,8 @@ mod tests {
                 layout: SavedNode::Split {
                     direction: Direction::Below,
                     ratio: 0.3,
-                    first: Box::new(SavedNode::Pane { cwd: Some("/tmp".into()) }),
-                    second: Box::new(SavedNode::Pane { cwd: None }),
+                    first: Box::new(SavedNode::Pane { cwd: Some("/tmp".into()), font_size: Some(20.0) }),
+                    second: Box::new(SavedNode::Pane { cwd: None, font_size: None }),
                 },
                 focused: 1,
             }],

@@ -261,3 +261,15 @@ itself from the bar's empty space, as before.
 to it gets 80 % of the room (`layout::ZOOMED`), so it grows and the other panes stay visible;
 again to go back. Per tab; it follows the focus to another pane; dragging a divider ends it.
 The splits' own ratios are kept. `TERMITE_SCRIPT` letter `z` toggles it, for screenshots.
+
+**Reopen a tab, remembered text size (2026-12-06).** ⇧⌘T reopens the last closed tab at its
+place, with its name, splits, ratios and each pane's folder (new shells); up to 10 closed tabs
+are kept, for this launch only. Each pane has its own text size: ⌘+ / ⌘− / ⌘0 change the focused
+pane's; it is saved with the session (`font_size` on the pane, left out at the default) and
+comes back with the pane, at launch and with ⇧⌘T. New panes start at 17 pt. The find bar, the
+command list and the close question use the focused pane's size.
+
+**Notarized (2026-12-06).** `scripts/bundle.sh --notarize` zips the signed app, submits it with
+`notarytool` (keychain profile `NOTARY_PROFILE`, default the one RustyText uses), waits, and
+staples the ticket. The first submission was accepted; Gatekeeper reports "Notarized Developer
+ID" for /Applications/Termite.app.
