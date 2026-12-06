@@ -203,8 +203,6 @@ links), which links open, how pasting is protected, and which files Termite writ
 - Highlighting every match of a search at once (only the current one is shown)
 - Settings beyond the theme (the font)
 
-`PLAN.md` has the full plan, the design decisions and the measurements.
-
 ## Development
 
 ```sh
